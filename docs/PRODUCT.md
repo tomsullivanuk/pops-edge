@@ -753,6 +753,8 @@ Results do not declare a Market Edge or change Policy. See the
 [weekly protocol](NFL_MODEL_PERFORMANCE_PROTOCOL.md). Release assignment,
 application implementation and activation remain separate from this document.
 
+The approved [per-game successor](NFL_MODEL_PERFORMANCE_PROTOCOL_V2.md) keeps an in-progress week available for one refresh of its remaining games. Show eligibility, missed games and forecast versions per game. Activation will identify the first covered week.
+
 ## MLB v1.2 Performance Report — approved design, documentation candidate
 
 The Product Owner approved **Performance Report** as the main MLB page: cumulative

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import RLock
 
 import nfl_forecast_import as base
-from nfl_performance import Performance, RULE_FILE, PARTIAL_RULE_FILE, instant
+from nfl_performance import Performance, RULE_FILE, PARTIAL_RULE_FILE, GAME_RULE_FILE, instant
 from nfl_performance_sources import LEGACY_OUTCOME_RULE
 from nfl_forecast_time import RULE_FILE as FILE_TIME_RULE_FILE
 
@@ -75,7 +75,7 @@ class ReaderCache:
             if retain:
                 files[name] = raw
         # Rule bytes are outside the archive and also govern replay acceptance.
-        for p in (RULE_FILE, PARTIAL_RULE_FILE, FILE_TIME_RULE_FILE):
+        for p in (RULE_FILE, PARTIAL_RULE_FILE, GAME_RULE_FILE, FILE_TIME_RULE_FILE):
             digest.update(p.read_bytes())
         return digest.hexdigest(), files
 

@@ -211,7 +211,7 @@ def derive(records,start,end):
                 fee_calculation='not implemented; metadata preserved only')
 
 
-def capture(store,start,end,transport=public_get,clock=utc):
+def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None):
     window(start,end)
     run=Path(store)/('run-'+uuid.uuid4().hex)
     run.mkdir(parents=True,exist_ok=False)
@@ -252,6 +252,8 @@ def capture(store,start,end,transport=public_get,clock=utc):
         _,markets=catalog(records)
         chosen,_=selected(markets,*window(start,end))
         for market,_,_ in chosen:
+            if include_market is not None and not include_market(market):
+                continue
             try:get('book',f"/markets/{quote(market['ticker'],safe='')}/orderbook",{'depth':100},market['ticker'])
             except (ValueError,KeyError,TypeError):continue
     except (ValueError,KeyError,TypeError) as exc:failure=str(exc)
