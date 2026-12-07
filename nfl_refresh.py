@@ -21,7 +21,7 @@ import nfl_forecast_import as source
 import nfl_schedule as schedule
 import nfl_comparison_board as board
 import retrieve_kalshi_nfl as kalshi
-from nfl_performance import Performance
+from nfl_performance import Performance, GAME_PROTOCOL
 from nfl_refresh_replay import RefreshPerformance
 from nfl_inbox import classify, newest, LABELS, is_dataless, filename_kind
 
@@ -65,6 +65,16 @@ class Workflow:
             engine.observe_results(season,week)
             self.performance_status=dict(state='running',message=f'Validating saved evidence for the Week {week} comparison window…')
             report=engine.report(season,week,kalshi.utc())
+            if report.get('protocol') == GAME_PROTOCOL:
+                if report['open_games']:
+                    if week not in weeks:
+                        raise ValueError(f'Week {week} still has open games but is absent from the workbook')
+                    return week
+                if report['unresolved_games'] or not report['population']:
+                    raise ValueError(f'Week {week} dates are unresolved. Select a week explicitly.')
+                # Preserve the full scheduled population even when no import was made.
+                engine.save_report(season, week, report['boundary'])
+                continue
             if not report['cutoff']:
                 raise ValueError(f'Week {week} dates are unresolved. Use Advanced options to select a week.')
             if not report['frozen']:
@@ -87,6 +97,19 @@ class Workflow:
         captured=sum(g['kalshi'] is not None and g['state'] in ('candidate','awaiting-outcome','scored') for g in r['games'])
         population=r.get('starting_cohort',{}).get('eligible_population',r['population'])
         missing=population-captured
+        if r.get('protocol') == GAME_PROTOCOL:
+            closed = population - r['open_games'] - r['unresolved_games']
+            message = (f"Week {week}: {r['open_games']} open, {closed} closed, "
+                       f"{r['unresolved_games']} unresolved. {captured} of {population} games "
+                       f"have paired comparisons. {r['paired_games']} games scored.")
+            if expected_raw is not None:
+                ids = {e['id'] for e in engine.events() if e['kind'] == 'import'
+                       and e['payload']['raw'] == source.digest(expected_raw)}
+                selected = sum(g['selected_import'] in ids for g in r['games'])
+                message += f" Requested workbook selected for {selected} games."
+            self.performance_status = dict(state='attention' if missing else 'complete',
+                                           message=message, week=week, report_id=r['report_id'])
+            return r
         state='attention' if missing or not r['selected_import'] else 'complete'
         label='frozen' if r['frozen'] else 'saved before kickoff'
         message=(f'Week {week}: baseline {label}. {captured} of {population} games have comparison prices; '

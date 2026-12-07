@@ -5215,6 +5215,8 @@ specifies the approved selection and measurement contract. This amendment
 defines design authority only; collection/scoring activation requires a separate
 effective record and authorization.
 
+Under the approved [NFL v2 protocol](docs/NFL_MODEL_PERFORMANCE_PROTOCOL_V2.md), each official game freezes independently at kickoff. Select the latest eligible forecast for each game and its contemporaneous comparison. Report the whole scheduled population and the capture horizon per game. A prospective activation assigns the first v2 week and preserves v1 replay.
+
 ## MLB v1.2 reporting boundary amendment — documentation candidate
 
 The Product Owner approved a separate static historical candle report and an

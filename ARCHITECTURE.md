@@ -1978,6 +1978,8 @@ and complete coverage diagnostics. Reports pin protocol and analysis boundary;
 corrections append. Neither existing Bet Sheet bundles nor MLB schemas change.
 This is design documentation, not an installed collector or scoring engine.
 
+For the [NFL v2 successor](docs/NFL_MODEL_PERFORMANCE_PROTOCOL_V2.md), retain week-level batch acquisition and derive selection and cutoff per official game. Pin protocol and effective week for deterministic replay, including v1 reports.
+
 ## MLB v1.2 report delivery — documentation-stage successor
 
 The [reporting contract](docs/MLB_REPORTING_CONTRACT_v1.2.0.md) defines a bounded,

@@ -21,6 +21,10 @@ def main():
     for command in (capture, outcome, report):
         command.add_argument('--season', type=int, required=True)
         command.add_argument('--week', type=int, required=True)
+    activate = sub.add_parser('activate-game-cutoffs', help='Pin the first prospective per-game week')
+    activate.add_argument('--season', type=int, required=True)
+    activate.add_argument('--week', type=int, required=True)
+    activate.add_argument('--authorization', required=True)
     replay = sub.add_parser('replay', help='Verify a saved report; no network')
     replay.add_argument('report', type=Path)
     args = parser.parse_args()
@@ -35,7 +39,9 @@ def main():
         result = obj.activation
     else:
         obj = performance.Performance(args.store)
-        if args.command == 'capture':
+        if args.command == 'activate-game-cutoffs':
+            result = obj.activate_game_cutoffs(args.season, args.week, args.authorization)
+        elif args.command == 'capture':
             from nfl_forecast_time import read_file
             raw, file_time = read_file(args.workbook)
             result = obj.refresh(raw, args.workbook.name, args.season, args.week, retry=args.retry_missing, file_time=file_time)

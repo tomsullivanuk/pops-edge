@@ -13,7 +13,7 @@ import re
 from nfl_reader_cache import ReaderCache
 
 import nfl_forecast_import as base
-from nfl_performance import Performance, instant
+from nfl_performance import Performance, instant, GAME_PROTOCOL
 from nfl_brand import BRAND_CSS, BRAND_MARK
 from forecast_standalone_operations import OperationsError
 
@@ -278,6 +278,15 @@ class NFLReader:
         enrolled=sum(r['starting_cohort']['eligible_population'] if r.get('starting_cohort') else r['population'] for r in reports)
         body='<section class="panel"><h2>NFL Performance</h2><p class="muted">Cumulative · Season '+str(reports[0]['season'])+' · Saved weeks '+', '.join(str(r['week']) for r in reports)+' · Saved analyses '+text(date(boundaries[0]))+(' through '+text(date(boundaries[-1])) if len(boundaries)>1 else '')+'</p>'
         body+='<p>'+str(len(scored))+' of '+str(enrolled)+' enrolled games scored'+(' — Limited coverage' if len(scored)<enrolled else '')+'</p>'
+        if any(r.get('protocol') == GAME_PROTOCOL for r in reports):
+            for protocol in dict.fromkeys(r['protocol'] for r in reports):
+                group = [r for r in reports if r['protocol'] == protocol]
+                label = 'Per-game kickoff' if protocol == GAME_PROTOCOL else 'Weekly kickoff'
+                sample = [g['scores'] for r in group for g in r['games'] if g['state'] == 'scored']
+                scores = [number(sum(Decimal(x[k]) for x in sample) / len(sample)) if sample else '—'
+                          for k in ('elway_error', 'kalshi_error')]
+                body += (f"<p>{label} · Weeks {', '.join(str(r['week']) for r in group)}"
+                         f" · {len(sample)} scored · ELWAY {scores[0]} · Kalshi {scores[1]}</p>")
         for r in reports:
             if week2_2026_limitation(r):body+='<p class="notice">'+text(WEEK2_2026_NOTE)+'</p>'
             if r.get('selection_issue'):body+='<p class="notice">Week '+str(r['week'])+': '+text(r['selection_issue'])+'</p>'
@@ -307,13 +316,20 @@ class NFLReader:
         body+=''.join('<td>'+number(v,pct)+'</td>' for v,pct in [(e['central'] if e else None,True),(k['value'] if k else None,True),(sc['elway_error'] if sc else None,False),(sc['kalshi_error'] if sc else None,False)])
         label='File creation time — publication-time proxy' if (r['selected_forecast'] or {}).get('time_basis') else 'Forecast published'
         details=[('Week',str(r['week'])),('Saved analysis',date(r['boundary'])),('Evaluation status',LABELS.get(g['state'],g['state'].replace('-',' '))),('Result',result or 'Unresolved result'),(label,date((r['selected_forecast'] or {}).get('updated_at'))),('Forecast imported',date(r['selected_imported_at'])),('Outcome observed',date(o.get('observed_at')) if o else 'Unavailable')]
+        if r.get('protocol') == GAME_PROTOCOL:
+            details[4:6] = [('Forecast time proxy' if g['time_basis'] else 'Forecast published', date(g['forecast_time'])),
+                            ('Forecast imported', date(g['selected_imported_at'])),
+                            ('Game cutoff', date(g['cutoff']))]
         if k:details.extend((key.replace('_',' ').capitalize(),date(value) if key in ('started_at','received_at') else str(value)) for key,value in k.items() if key in ('started_at','received_at','retry'))
         return body+'<td><details><summary>Details</summary><p>'+text('; '.join(g['issues']+(o.get('issues',[]) if o else [])) or 'No additional exclusions recorded.')+'</p><dl>'+''.join('<dt>'+text(a)+'</dt><dd>'+text(b)+'</dd>' for a,b in details)+'</dl></details></td></tr>'
 
     def _weekly_evidence(self,r):
         body='<h3>Week '+str(r['week'])+'</h3><p>Saved analysis: '+text(date(r['boundary']))+' · '+str(r['population'])+' official games · '+str(r['paired_games'])+' scored pairs</p>'
         if week2_2026_limitation(r):body+='<p class="notice">'+text(WEEK2_2026_NOTE)+'</p>'
-        body+='<p>'+('Baseline frozen' if r['frozen'] else 'Baseline not yet frozen')+' · Cutoff: '+text(date(r['cutoff']))+'</p>'
+        if r.get('protocol') == GAME_PROTOCOL:
+            body += f"<p>Per-game cutoff · {r['open_games']} open · {r['unresolved_games']} unresolved</p>"
+        else:
+            body+='<p>'+('Baseline frozen' if r['frozen'] else 'Baseline not yet frozen')+' · Cutoff: '+text(date(r['cutoff']))+'</p>'
         if r.get('starting_cohort'):body+='<p>Partial Week 1 — 14 enrolled of 16 official games; the two starting-cohort exclusions remain outside scoring.</p>'
         body+='<p>'+text(' · '.join(str(v)+' '+LABELS.get(k,k) for k,v in r['coverage'].items()))+'</p>'
         if (r['selected_forecast'] or {}).get('time_basis'):body+='<p>File creation time — publication-time proxy. Publisher update time and model age are unknown.</p>'

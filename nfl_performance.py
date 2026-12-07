@@ -22,6 +22,8 @@ PROTOCOL = 'nfl-weekly-contract-value-v1'
 SCHEMA = 'nfl-weekly-measurement-v1'
 RULE_FILE = Path(__file__).parent / 'docs/NFL_MODEL_PERFORMANCE_PROTOCOL.md'
 PARTIAL_RULE_FILE = Path(__file__).parent / 'docs/NFL_WEEK1_STARTING_COHORT.md'
+GAME_PROTOCOL = 'nfl-game-kickoff-contract-value-v2'
+GAME_RULE_FILE = RULE_FILE.with_name('NFL_MODEL_PERFORMANCE_PROTOCOL_V2.md')
 D = Decimal
 
 
@@ -46,6 +48,31 @@ class Performance:
             raise ValueError('Unsupported performance schema')
         instant(self.activation['effective_at'])
         self.starting_cohort = self.validate_starting_cohort()
+
+    def activate_game_cutoffs(self, season, week, authorization):
+        """Pin a prospective transition to an already observed, unopened week."""
+        schedule.scope(season, week)
+        if not authorization or not authorization.strip():
+            raise ValueError('Authorization reference required')
+        with self.locked():
+            events = self.events()
+            if any(e['kind'] == 'game-cutoff-activation' for e in events):
+                raise ValueError('Game cutoff protocol already activated')
+            for e in events:
+                p = e['payload']
+                if e['kind'] == 'import' and (p['season'], p['week']) >= (season, week):
+                    raise ValueError('Choose a week without an existing baseline import')
+            schedules = [e for e in events if e['kind'] == 'schedule' and
+                         (e['payload']['season'], e['payload']['week']) == (season, week)]
+            if not schedules or self.decode(schedules[-1]).get('error'):
+                raise ValueError('A valid preserved official schedule is required')
+            report = self.report(season, week, self.clock())
+            if not report['cutoff'] or report['population_status'] != 'observed':
+                raise ValueError('Opening kickoff is unresolved')
+            event = dict(first_season=season, first_week=week, authorization=authorization,
+                         protocol=GAME_PROTOCOL, digest=base.digest(GAME_RULE_FILE.read_bytes()),
+                         opening_kickoff=report['cutoff'], schedule_id=schedules[-1]['id'])
+            return self.append('game-cutoff-activation', event)
 
     @classmethod
     def initialize(cls, root, authorization, clock=kalshi.utc, partial_week1_schedule=None):
@@ -158,6 +185,8 @@ class Performance:
         at = self.clock()
         if instant(at) < instant(events[-1]['at'] if events else self.activation['effective_at']):
             raise ValueError('Clock moved backwards')
+        if kind == 'game-cutoff-activation' and instant(at) >= instant(payload['opening_kickoff']):
+            raise ValueError('First game has already started')
         event = dict(kind=kind, at=at, payload=payload,
                      previous=events[-1]['id'] if events else base.digest(base.encode(self.activation)))
         event['id'] = base.digest(base.encode(event))
@@ -264,9 +293,13 @@ class Performance:
         schedule.scope(season, week)
         with self.locked():
             received = self.clock()
-            event = self.append('import', dict(raw=self.blob(raw), name=Path(name).name,
-                received_at=received, season=season, week=week,**({'file_time':file_time} if file_time is not None else {})))
-            forecast = self.decode(event)
+            payload = dict(raw=self.blob(raw), name=Path(name).name, received_at=received,
+                           season=season, week=week)
+            if file_time is not None:
+                payload['file_time'] = file_time
+            # Record the validation boundary after parsing. The quote request follows it.
+            forecast = self.decode(dict(kind='import', at=self.clock(), payload=payload))
+            event = self.append('import', payload)
             if forecast['error']:
                 return self.append('rejected', dict(import_id=event['id'], season=season, week=week, error=forecast['error']))
             old = [e for e in self.events() if e['kind'] == 'import' and e['id'] != event['id'] and
@@ -286,9 +319,34 @@ class Performance:
             current = self.report(season, week, self.clock())
             if current['cutoff'] is None or instant(self.clock()) >= instant(current['cutoff']):
                 return self.append('failed', dict(attempt_id=attempt['id'], season=season, week=week, error='Weekly cutoff unknown or passed'))
-            dates = [instant(g['kickoff']).astimezone(board.NY).date().isoformat() for g in s['rows']]
+            capture_games = s['rows']
+            capture_options = {}
+            if current['protocol'] == GAME_PROTOCOL:
+                now = instant(self.clock())
+                eligible = {r['game_id'] for r in current['games'] if r['cutoff'] and
+                            now < instant(r['cutoff']) and r['forecast_identity'] == forecast['semantic'] and
+                            (not retry or not r['kalshi'])}
+                capture_games = [g for g in capture_games if g['game_id'] in eligible]
+                if not capture_games:
+                    return self.append('failed', dict(attempt_id=attempt['id'], season=season, week=week,
+                                                      error='No eligible game needs a comparison'))
+                targets = {(g['home'], g['away'], instant(g['kickoff']).astimezone(board.NY).date().isoformat()):
+                           instant(next(r['cutoff'] for r in current['games'] if r['game_id'] == g['game_id']))
+                           for g in capture_games}
+                def eligible_market(market):
+                    try:
+                        teams, home, date = board.strict_market(market, board.MATCHING_VERSION)
+                    except (ValueError, KeyError, TypeError):
+                        return False
+                    away = teams - {home}
+                    if len(away) != 1:
+                        return False
+                    deadline = targets.get((home, next(iter(away)), date))
+                    return deadline is not None and instant(self.clock()) < deadline
+                capture_options['include_market'] = eligible_market
+            dates = [instant(g['kickoff']).astimezone(board.NY).date().isoformat() for g in capture_games]
             with TemporaryDirectory() as tmp:
-                folder, _ = kalshi.capture(tmp, min(dates), max(dates), transport=market_transport, clock=self.clock)
+                folder, _ = kalshi.capture(tmp, min(dates), max(dates), transport=market_transport, clock=self.clock, **capture_options)
                 return self.append('market', dict(attempt_id=attempt['id'], import_id=event['id'],
                     schedule_id=s_event['id'], retry=retry, season=season, week=week, files=self.archive(folder)))
 
@@ -324,6 +382,14 @@ class Performance:
             seed = dict(id=eid, at=self.activation['effective_at'])
             values[eid] = dict(cohort['receipt'], outcomes=cohort['outcomes'])
             schedules = [seed] + schedules
+        transition = next((e for e in events if e['kind'] == 'game-cutoff-activation'), None)
+        per_game = False
+        if transition:
+            rule = transition['payload']
+            if rule['protocol'] != GAME_PROTOCOL or rule['digest'] != base.digest(GAME_RULE_FILE.read_bytes()):
+                raise ValueError('Game cutoff protocol identity differs')
+            per_game = (season, week) >= (rule['first_season'], rule['first_week'])
+        deadlines = {}
         cutoff = cohort['cutoff'] if cohort else None
         games = {}
         outcomes = {}
@@ -345,6 +411,8 @@ class Performance:
             blocked = unknown
             active_ids = {g['game_id'] for g in s['rows']}
             for g in s['rows']:
+                if per_game:
+                    self._update_game_deadline(deadlines, g, s['outcomes'].get(g['game_id'], {}), e['at'])
                 slot = (g['home'], g['away'])
                 if slot in slots and slots[slot] != g['game_id']:
                     conflicts.update((slots[slot], g['game_id']))
@@ -358,6 +426,80 @@ class Performance:
                 if outcome.get('start') and cutoff and (not cohort or key in cohort['included']):
                     cutoff = min(cutoff, instant(outcome['start']))
         effective_cutoff = None if blocked else cutoff
+        def evaluate(group, deadline, known_schedules):
+            return self._evaluate_games(group, deadline, known_schedules, values, scoped, cohort,
+                                        outcomes, active_ids, conflicts, at, matching_version, per_game)
+
+        if per_game:
+            rows = []
+            all_attempts = {}
+            for gid, game in sorted(games.items()):
+                deadline = deadlines.get(gid) if game['kickoff'] and gid in active_ids else None
+                known = [e for e in schedules if any(g['game_id'] == gid and g['kickoff']
+                         for g in values[e['id']]['rows'])]
+                part, _, _, _, game_attempts = evaluate({gid: game}, deadline, known)
+                rows.extend(part)
+                all_attempts.update((a['id'], a) for a in game_attempts)
+            attempts = list(all_attempts.values())
+            selected = selected_value = selection_issue = None
+            effective_cutoff = max((instant(r['cutoff']) for r in rows if r['cutoff']), default=None)
+        else:
+            rows, selected, selected_value, selection_issue, attempts = evaluate(games, effective_cutoff, schedules)
+        scored = [r['scores'] for r in rows if r['state'] == 'scored']
+        means = {k: str(sum(D(r[k]) for r in scored)/len(scored)) if scored else None
+                 for k in ('elway_error', 'kalshi_error', 'difference')}
+        coverage = {s: sum(r['state'] == s for r in rows) for s in sorted({r['state'] for r in rows})}
+        result = dict(schema=SCHEMA, protocol=PROTOCOL, activation=self.activation, season=season, week=week,
+            boundary=boundary, source_boundary=events[-1]['id'] if events else None,
+            cutoff=effective_cutoff.isoformat() if effective_cutoff else None,
+            frozen=bool(effective_cutoff and at >= effective_cutoff), population=len(rows), paired_games=len(scored),
+            population_status='unavailable' if not schedules else 'identity-conflict' if conflicts else 'observed',
+            selected_imported_at=selected['payload']['received_at'] if selected else None,
+            selected_validated_at=selected['at'] if selected else None,
+            selected_import=selected['id'] if selected else None, selected_forecast=selected_value,
+            selection_issue=selection_issue, attempts=attempts, coverage=coverage, means=means, games=rows,
+            diagnostics=[dict(id=e['id'], kind=e['kind'], error=values[e['id']].get('error')) for e in scoped
+                         if values[e['id']].get('error')])
+        if per_game:
+            result.update(protocol=GAME_PROTOCOL, protocol_transition=transition['id'],
+                          first_week=rule['first_week'], first_season=rule['first_season'],
+                          open_games=sum(bool(r['cutoff']) and at < instant(r['cutoff']) for r in rows),
+                          unresolved_games=sum(r['cutoff'] is None for r in rows))
+        if cohort:
+            result['starting_cohort'] = dict(label='Partial Week 1 — 14 of 16 games',
+                included_game_ids=sorted(cohort['included']), eligible_population=14,
+                official_population=16, fixed_at=self.activation['effective_at'])
+        if outcome_rule != sources.LEGACY_OUTCOME_RULE:
+            result['outcome_rule'] = outcome_rule
+        if matching_version is not None:
+            result['matching_version'] = matching_version
+            # Pin the same evidence prefix even if acquisition appends concurrently.
+            # This identifies the legacy interpretation, not a claim it was published.
+            legacy = self.report(season, week, boundary,
+                source_boundary=result['source_boundary'] or '', outcome_rule=outcome_rule,
+                matching_version=None)
+            result['legacy_interpretation_id'] = legacy['report_id']
+        result['report_id'] = base.digest(base.encode(result))
+        return result
+
+    @staticmethod
+    def _update_game_deadline(deadlines, game, outcome, observed_at):
+        gid = game['game_id']
+        observed = instant(observed_at)
+        previous = deadlines.get(gid)
+        deadline = instant(game['kickoff']) if game['kickoff'] else None
+        if previous and observed >= previous:
+            deadline = min(previous, deadline or previous)
+        if outcome.get('start'):
+            actual = instant(outcome['start'])
+            deadline = min(deadline or actual, actual)
+        if outcome.get('state') == 'final' or game['status'] in ('FINAL', 'COMPLETED', 'FINAL_OVERTIME'):
+            deadline = min(deadline or observed, observed)
+        if deadline:
+            deadlines[gid] = deadline
+
+    def _evaluate_games(self, games, effective_cutoff, schedules, values, scoped, cohort,
+                        outcomes, active_ids, conflicts, at, matching_version, per_game):
         imports = []
         eligible_imports = []
         proxy_identities = set()
@@ -418,6 +560,8 @@ class Performance:
                     raise ValueError('Capture does not follow import and schedule')
                 for g in values[s_event['id']]['rows']:
                     gid = g['game_id']
+                    if gid not in games or (per_game and not g['kickoff']):
+                        continue
                     if cohort and gid not in cohort['included']:
                         continue
                     if gid in captures:
@@ -467,38 +611,22 @@ class Performance:
                         else:
                             row['state'] = 'scored'
                             row['scores'] = sources.error_scores(row['elway']['central'], q['value'], outcome['payout'])
+            if per_game:
+                row.update(cutoff=effective_cutoff.isoformat() if effective_cutoff else None,
+                           selected_import=selected['id'] if selected else None,
+                           selected_imported_at=selected['payload']['received_at'] if selected else None,
+                           forecast_identity=selected_value['semantic'] if selected else None,
+                           forecast_time=selected_value['updated_at'] if selected else None,
+                           time_basis=selected_value.get('time_basis') if selected else None)
+                if effective_cutoff is None:
+                    row.update(state='unresolved-cutoff', issues=['Game kickoff unresolved'])
+                elif not selected and at < effective_cutoff and not selection_issue:
+                    row['state'] = 'awaiting-capture'
+                elif not selected and at >= effective_cutoff and not selection_issue:
+                    row['state'] = 'missed-baseline'
+                row['issues'] = [issue.replace('weekly cutoff', 'game cutoff').replace('weekly baseline', 'game baseline') for issue in row['issues']]
             rows.append(row)
-        scored = [r['scores'] for r in rows if r['state'] == 'scored']
-        means = {k: str(sum(D(r[k]) for r in scored)/len(scored)) if scored else None
-                 for k in ('elway_error', 'kalshi_error', 'difference')}
-        coverage = {s: sum(r['state'] == s for r in rows) for s in sorted({r['state'] for r in rows})}
-        result = dict(schema=SCHEMA, protocol=PROTOCOL, activation=self.activation, season=season, week=week,
-            boundary=boundary, source_boundary=events[-1]['id'] if events else None,
-            cutoff=effective_cutoff.isoformat() if effective_cutoff else None,
-            frozen=bool(effective_cutoff and at >= effective_cutoff), population=len(rows), paired_games=len(scored),
-            population_status='unavailable' if not schedules else 'identity-conflict' if conflicts else 'observed',
-            selected_imported_at=selected['payload']['received_at'] if selected else None,
-            selected_validated_at=selected['at'] if selected else None,
-            selected_import=selected['id'] if selected else None, selected_forecast=selected_value,
-            selection_issue=selection_issue, attempts=attempts, coverage=coverage, means=means, games=rows,
-            diagnostics=[dict(id=e['id'], kind=e['kind'], error=values[e['id']].get('error')) for e in scoped
-                         if values[e['id']].get('error')])
-        if cohort:
-            result['starting_cohort'] = dict(label='Partial Week 1 — 14 of 16 games',
-                included_game_ids=sorted(cohort['included']), eligible_population=14,
-                official_population=16, fixed_at=self.activation['effective_at'])
-        if outcome_rule != sources.LEGACY_OUTCOME_RULE:
-            result['outcome_rule'] = outcome_rule
-        if matching_version is not None:
-            result['matching_version'] = matching_version
-            # Pin the same evidence prefix even if acquisition appends concurrently.
-            # This identifies the legacy interpretation, not a claim it was published.
-            legacy = self.report(season, week, boundary,
-                source_boundary=result['source_boundary'] or '', outcome_rule=outcome_rule,
-                matching_version=None)
-            result['legacy_interpretation_id'] = legacy['report_id']
-        result['report_id'] = base.digest(base.encode(result))
-        return result
+        return rows, selected, selected_value, selection_issue, attempts
 
     def save_report(self, season, week, boundary):
         with self.locked():
