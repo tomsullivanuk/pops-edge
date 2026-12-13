@@ -23,6 +23,7 @@ import nfl_comparison_board as board
 import retrieve_kalshi_nfl as kalshi
 from nfl_performance import Performance, GAME_PROTOCOL
 from nfl_refresh_replay import RefreshPerformance
+from nfl_icloud import Downloads
 from nfl_inbox import classify, newest, LABELS, is_dataless, filename_kind
 
 MAX_REQUEST=24*1024*1024
@@ -39,6 +40,7 @@ class Workflow:
         # empty substitute when iCloud or its configured location is unavailable.
         if inbox is None:self.inbox.mkdir(parents=True,exist_ok=True)
         self.data.mkdir(parents=True,exist_ok=True)
+        self.downloads=Downloads()
         self.lock=threading.Lock();self.status=dict(state='inputs',message='Select an ELWAY workbook and activity export.')
         self.performance_status=dict(state='idle',message='');self.files={};self.candidate=None;self.activity=None;self.review_id=None;self.boards={}
         for path in sorted((self.data/'boards').glob('*/comparison.json')):
@@ -139,7 +141,7 @@ class Workflow:
         return r
 
     def catalog(self):
-        self.files={};listing=[]
+        paths={};listing=[]
         shared='com~apple~CloudDocs' in self.inbox.parts
         folder=dict(source='icloud' if shared else 'local',available=False,
                     label='iCloud Drive / '+str(self.inbox).split('com~apple~CloudDocs/',1)[-1] if shared else 'Local NFL downloads',message='')
@@ -158,10 +160,10 @@ class Workflow:
                 if not fingerprint:input_error='Use a nonempty file up to 8 MB.'
                 if unavailable:
                     input_kind=filename_kind(p.name)
-                    input_error='Not downloaded on this Mac. Download this file in Finder, then check again.'
+                    input_error='Not downloaded on this Mac. Check for new files.'
                 after=p.stat()
                 if (after.st_mtime_ns,after.st_size)!=(info.st_mtime_ns,info.st_size):raise OSError('Input changed while scanning')
-                self.files[identity]=p
+                paths[identity]=p
                 listing.append(dict(id=identity,name=p.name,kind=p.suffix.lower(),fingerprint=fingerprint,
                                     input_kind=input_kind,input_error=input_error,not_downloaded=unavailable,
                                     possible_kinds=['activity','pnl'] if unavailable and input_kind is None else [],
@@ -169,9 +171,19 @@ class Workflow:
                                     modified_at=datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat()))
             folder.update(available=True,message=f'{len(listing)} files found; {sum(bool(f["not_downloaded"]) for f in listing)} not downloaded on this Mac.' if listing else 'No Excel or CSV files here yet. Save your downloads in this folder and check again.')
         except OSError:
-            self.files={};listing=[]
+            paths={};listing=[]
             folder['message']='Cannot read the downloads folder. Check its location, access permissions and iCloud downloads, then check again.'
+        self.files=paths
         return dict(files=listing,latest_inputs=newest(listing),inbox=str(self.inbox),input_folder=folder,status=self.status,boards=sorted(self.boards),performance=self.performance_config())
+
+    def prepare_inputs(self,payload):
+        if set(payload)-{'retry'} or not isinstance(payload.get('retry',False),bool):
+            raise ValueError('Only a retry flag is accepted')
+        state=self.catalog()
+        folder=state['input_folder']
+        if folder['source']=='icloud' and folder['available']:
+            self.downloads.prepare(self.inbox,state['latest_inputs'],payload.get('retry',False))
+        return state
 
     def automatic_inputs(self,kinds):
         state=self.catalog()
@@ -204,7 +216,7 @@ class Workflow:
         path=self.files.get(spec['id'])
         if not path or path.is_symlink() or path.resolve().parent!=self.inbox or path.suffix.lower()!=kind:raise ValueError('Selected inbox file is unavailable')
         info=path.stat()
-        if is_dataless(info):raise ValueError('Selected file is not downloaded on this Mac. Download it in Finder, then check again.')
+        if is_dataless(info):raise ValueError('Selected file is not downloaded on this Mac. Check for new files.')
         if not 0<info.st_size<=excel.MAX_BYTES:raise ValueError('Use a nonempty file up to 8 MB')
         if with_time:
             raw,file_time=forecast_time.read_file(path)
@@ -432,6 +444,7 @@ def handler(workflow,token,mlb_reports=None,mlb_update_config=None):
                 if self.path=='/api/mlb/refresh':
                     if set(payload)!={'date'}:raise ValueError('Refresh requires only the selected date')
                     return self.send(200,mlb.start(payload['date']))
+                if self.path=='/api/prepare-inputs':return self.send(200,workflow.prepare_inputs(payload))
                 if self.path=='/api/generate':return self.send(200,workflow.generate(payload))
                 if self.path=='/api/accounting':return self.send(200,workflow.update_accounting(payload))
                 if self.path=='/api/generate-latest':return self.send(200,workflow.generate_latest(payload))

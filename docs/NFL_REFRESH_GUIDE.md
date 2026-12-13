@@ -48,11 +48,13 @@ It installs no packages. Control-C stops the app.
 1. Manually copy the complete ELWAY All weeks table into a single-sheet Excel
    workbook, retaining heading, game count, footnotes and Updated timestamp.
 2. Save the workbook and your Kalshi All Activity and realized P&L CSV exports
-   in iCloud Drive / PopsEdge/Downloads/NFL. Wait for them to sync to the Mini;
-   keep that folder downloaded there. The application must be configured with
+   in iCloud Drive / PopsEdge/Downloads/NFL. Use any device connected to that folder.
+   The Mini requests the newest cloud-only inputs when you open the app. The application must be configured with
    its existing local iCloud path (see below).
 3. In **Import & Refresh**, check the three automatically discovered filenames
-   and saved times, then click **Refresh Bet Sheet**. No file picking is needed.
+   and saved times. If a filename has not synced yet, choose **Check for new files**.
+   Wait for **Ready** on the workbook and activity rows, then click **Refresh Bet Sheet**.
+   If retrieval fails, check iCloud connectivity and choose **Retry downloads**. No file picking is needed.
    Reuse the same workbook when only prices need updating. **Update accounting**
    uses All Activity and realized P&L separately, without refreshing prices.
    Each action rescans the folder and validates its required inputs.

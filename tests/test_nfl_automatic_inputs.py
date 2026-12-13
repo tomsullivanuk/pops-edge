@@ -147,6 +147,10 @@ class AutomaticInputHTTPTests(unittest.TestCase):
             try:
                 with patch('nfl_refresh.schedule.capture') as acquisition:
                     with opener.open(origin+'/api/state') as response:state=json.load(response)
+                    self.assertEqual(post('/api/prepare-inputs',{})[0],200)
+                    self.assertEqual(post('/api/prepare-inputs',{'path':'/tmp'})[0],400)
+                    self.assertEqual(post('/api/prepare-inputs',{'retry':1})[0],400)
+                    self.assertEqual(post('/api/prepare-inputs',{},token='wrong')[0],403)
                     acquisition.assert_not_called()
                 self.assertEqual(state['latest_inputs']['forecast']['name'],'Elway_new.xlsx')
                 self.assertFalse((w.data/'refreshes').exists())
