@@ -37,6 +37,24 @@ inputs never silently fall back to older valid copies. File byte fingerprints
 reject changes between discovery and use. Automatic refresh receipts record
 the selected metadata and selection rule; immutable source archives remain.
 
+## Local iCloud retrieval
+
+Page load, focus and Check for new files use a token-protected POST to prepare
+the latest inputs. It accepts only an optional boolean retry flag. GET state
+remains passive. Only the configured iCloud inbox is eligible. The host Mac
+requests a local copy of each unique, selected cloud-only candidate through
+Foundation. This is local file preparation only. It never starts processing,
+contacts sports providers or edits source files.
+
+The browser rescans every two seconds during retrieval. A request being
+accepted does not establish readiness. Reclassify and fingerprint local bytes
+on each scan, recompute the newest selection and retain normal action-time
+validation. An unknown leading CSV may temporarily block both exports.
+A failed request or a file still unavailable after 60 seconds shows a per-file
+failure and explicit retry. A late arrival can still be used on the next scan.
+No background sync service runs while the page is closed. The host cannot
+detect a newer file whose metadata has not yet reached its iCloud folder.
+
 ## Acceptance boundary
 
 Must hold: no required file picking; one shared activity discovery; only explicit
@@ -47,7 +65,7 @@ Running, completed and failure feedback stays visible near the update buttons;
 active weekly baseline checks remain visible. Technical/help and inactive-capture
 status may be collapsed. A readable iCloud copy does not prove sync completeness.
 
-Accepted limitations: sync/download delay and manual Keep Downloaded setup, local
+Accepted limitations: sync/download delay and occasional manual retry, local
 mtime rather than vendor publication ranking, manual removal/replacement of bad
 or tied inputs, existing file size limits. Deferred: automatic ingestion or
 acquisition, sync service, vendor ranking, generalized upload and MLB redesign.
