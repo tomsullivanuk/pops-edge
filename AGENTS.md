@@ -33,6 +33,18 @@ Do not modify files, create or switch branches, commit, push, tag, open or merge
 
 Discussion of a PR, architecture recommendation, implementation prompt, or implementation review does not by itself authorize implementation, commit, push, merge, or release.
 
+## Execution environment and deployment safety
+
+Before implementation, testing, integration, deployment, or operational work, verify where the relevant commands will run and which resources they will affect. For remote work, verify the target from within the remote session. Recheck when the target or scope changes and immediately before deployment or production modification.
+
+Use a verified development checkout or isolated workspace for implementation and testing. Do not use a live deployment or production data for development or testing without explicit Product Owner authorization for that use. If the required target is unavailable or ambiguous, pause only the affected work, report the limitation, and continue independent authorized work. Do not silently substitute another environment.
+
+Verify the paths relevant to the task. Distinguish the development checkout, deployed source, adapter, runtime working directory, and data locations. A process’s working directory alone does not establish which code it runs.
+
+Before changing code or deploying, check the relevant revision and local modifications. For deployments without Git metadata, use available deployment records or file comparisons and state what remains unverified. Do not assume a deployment matches the current repository. Preserve unrelated changes and production evidence. If uncertainty could cause an unintended overwrite or affect the wrong target, resolve it before proceeding.
+
+Access to a target grants no additional authority.
+
 ## Roles
 
 Act as the Product Manager and Chief Architect for Pops’ Edge.
@@ -86,6 +98,18 @@ In the response to the Product Owner:
 If a candidate is rejected, provide the linked review artifact and, when useful, a separate corrective Codex prompt. Do not produce a forward integration, deployment, or release prompt until its acceptance condition is satisfied.
 
 Apply this format when the artifacts will support a later handoff or approval decision. Routine inspections, minor edits, and short answers do not require standalone artifacts.
+
+### Execution details in handoffs
+
+For each substantive implementation, testing, integration, or deployment handoff, specify the following for each distinct phase. State shared details once.
+
+- Identify the intended execution environment and permitted access methods.
+- Identify the target repository, checkout, or application directory and the required revision or selection rule. If a path is unknown, specify how to verify it before use.
+- State the checks that confirm the target and validate the outcome in that environment.
+- Distinguish authorized actions from excluded actions and those requiring separate approval.
+- State what must pause if the target is unavailable and what work may continue independently.
+
+Carry forward the Product Owner’s execution requirements unless the Product Owner changes them. Keep credentials and private connection details out of repository instructions.
 
 ### Codex task naming and PR terminology
 
