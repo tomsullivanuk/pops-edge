@@ -49,6 +49,18 @@ class PurchaseGroups(unittest.TestCase):
                                ('0', '0 to under 5¢'), ('-.0001', 'Below 0¢')]:
             self.assertEqual(w.entry_band(D(edge)), expected)
 
+    def test_split_closes_at_threshold_and_separate_purchase_same_game(self):
+        first = dict(LOT, quantity='1', value=D('.50'), risk=D('.46'), profit=D('.14'), kind='sale')
+        rest = dict(first, quantity='2', risk=D('.89'), profit=D('1.11'), kind='settlement')
+        later = dict(first, opened='2026-09-09T22:00:00Z', risk=D('.51'), profit=D('-.51'))
+        rows = [first, later, rest]
+        bands = w.purchase_bands(rows)
+        self.assertEqual(bands[w.BANDS[0]], [first, rest])
+        self.assertEqual(bands[w.BANDS[2]], [later])
+        self.assertEqual(w.summarize([r for group in bands.values() for r in group]), w.summarize(rows))
+        for value in (None, D('.49')):
+            self.assertFalse(w.purchase_bands([first, dict(rest, value=value)]))
+
     def test_navigation_is_nfl_only_and_rejects_invalid_group(self):
         from performance_reader import navigation
         self.assertIn('/wagers/nfl', navigation('nfl', 'bet'))

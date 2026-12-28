@@ -10,6 +10,36 @@ from nfl_inbox import newest
 
 
 class WagerCoverageTests(unittest.TestCase):
+    def test_split_order_uses_one_weighted_band(self):
+        from test_nfl_split_openings import split
+
+        trades, pnl = split()
+        trades[2]['Price_In_Cents'] = '67'
+        pnl[0].update(entry_price_dollars='.33', realized_pnl_without_fees_dollars='-.33',
+                      realized_pnl_with_fees_dollars='-.3453')
+        game = dict(GAME, week=1, season=2026, neutral=False)
+        early = wagers.instant('2026-09-09T20:00:00Z')
+        for home, away, band, expected in [('61.4%', '38.5%', 1, '+$0.74'),
+                                           ('61.0%', '39.0%', 0, '+$0.81')]:
+            forecast = dict(home_win=home, away_win=away, neutral=False)
+            history = {(1, 'LAR', 'SF'): [(early, early, forecast, False)]}
+            for fills in (pnl, pnl[::-1]):
+                with self.subTest(home=home, first=fills[0]['quantity_fp']), \
+                     tempfile.TemporaryDirectory() as tmp, \
+                     patch.object(wagers.completion, 'latest', return_value=({1: {'games': [game]}}, [])), \
+                     patch.object(wagers.source, 'now', return_value=AT), \
+                     patch.object(wagers, 'forecast_history', return_value=history):
+                    root = Path(tmp)
+                    save(root, *encoded(trades, fills), AT)
+                    page = wagers.render(root, {}).decode()
+                    self.assertIn('across the same 1 purchase,', page)
+                    self.assertEqual(page.split('id="ledger"')[1].count('SF at LAR'), 3)
+                    for i, label in enumerate(wagers.BANDS):
+                        cells = page.split('<td>'+label+'</td>')[1].split('</tr>')[0]
+                        values = (['1', '$5.01', expected, '-$5.01', '-100.0%'] if i == band
+                                  else ['0', '$0.00', '—', '+$0.00', '—'])
+                        self.assertEqual(cells, ''.join('<td>'+v+'</td>' for v in values))
+
     def test_freshness_and_settled_omission(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 wagers.completion,'latest',return_value=({1:{'games':[dict(GAME,week=1,season=2026)]}},[])), patch.object(

@@ -189,7 +189,9 @@ are already reflected in net profit. Ledger filters leave totals unchanged.
 
 Only forecasts with confirmed timing, available strictly before a pregame
 purchase, qualify for the ELWAY bands. Compare the contract estimate to
-all-in entry price. The top band includes exactly 5¢. A forecast with
+all-in entry price. Assign each purchase to one band using total entry cost
+plus opening fees divided by total quantity across all its lots. Keep the
+individual lots in the ledger. The top band includes exactly 5¢. A forecast with
 unconfirmed publication time cannot qualify. Keep live and unverified
 purchases in realized totals when their accounting reconciles.
 

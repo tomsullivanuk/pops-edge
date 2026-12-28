@@ -101,10 +101,28 @@ def classify(lot, game, history):
     return ('verified' if value is not None else 'unverified'), value, note
 
 
-def entry_band(edge):
-    if edge >= D('.05'):
+def entry_band(edge, quantity=1):
+    if edge >= D('.05') * quantity:
         return BANDS[0]
     return BANDS[1] if edge >= 0 else BANDS[2]
+
+
+def purchase_bands(rows):
+    by_purchase = defaultdict(list)
+    for row in rows:
+        by_purchase[accounting.purchase_key(row)].append(row)
+
+    bands = defaultdict(list)
+    for lots in by_purchase.values():
+        values = {lot['value'] for lot in lots}
+        if None in values or len(values) != 1:
+            continue
+        quantity = sum(D(lot['quantity']) for lot in lots)
+        risk = sum(lot['risk'] for lot in lots)
+        # Compare in dollars to avoid rounding the weighted per-contract price.
+        expected = values.pop() * quantity - risk
+        bands[entry_band(expected, quantity)].extend(lots)
+    return bands
 
 
 def breakdown(rows, season, order):
@@ -220,18 +238,13 @@ def render(root, query, *, latest=None, additional_schedule_root=None):
                 body+='<p>'+escape(issue.get('ticker','')+' '+str(issue.get('reason') or issue.get('error') or issue.get('completion','')))+'</p>'
             body+='</details>'
         body += '</section>' + breakdown(rows, season, order)
-        body+='<section class="panel"><h2>Verified pregame purchases · Price paid versus ELWAY</h2><p>Each group compares the forecast available before purchase with the all-in price paid. Expected profit assumes holding through settlement.</p>'
-        bands=defaultdict(list)
-        for r in rows:
-            e=r['edge']
-            if e is None:
-                continue
-            bands[entry_band(e)].append(r)
+        body+='<section class="panel"><h2>Verified pregame purchases · Price paid versus ELWAY</h2><p>Each purchase uses one weighted average entry price including fees. The ledger shows individual lots. Expected profit assumes holding through settlement.</p>'
+        bands = purchase_bands(rows)
         cells=[]
         for band in BANDS:
             group=bands[band]
             stake,net,ret=summarize(group)
-            expected=sum(D(r['quantity'])*r['edge'] for r in group if r['edge'] is not None)
+            expected = sum(D(r['quantity']) * r['value'] - r['risk'] for r in group)
             cells.append([band,str(len({r['game_id'] for r in group})),dollars(stake),
                           dollars(expected,True) if group else '—',dollars(net,True),pct(ret)])
         body+=table(['ELWAY minus entry','Games','Committed','Expected if held','Actual net','Return'],cells)+'</section>'
