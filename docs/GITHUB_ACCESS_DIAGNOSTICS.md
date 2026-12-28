@@ -78,9 +78,12 @@ before sending it.
 ## 4. Distinguish Air publication from Mini access
 
 For the [Air and Mini workflow](CODEX_WORKFLOW.md#air-and-mini-workflow),
-identify which operation failed. An Air-to-Mini Git fetch uses SSH access to
-the Mini checkout. A push uses the Air's Git credentials for GitHub.
-PR creation and merge use the publishing host's API identity. Check each separately.
+identify which operation failed. Fetching the Mini branch from the Air uses
+SSH access to the Mini checkout. On the publishing host, check Git push
+access separately from the GitHub API account used to create or merge PRs.
+Use the Air by default. Publish directly from the verified Mini only for a
+[permitted fallback](../AGENTS.md#air-and-mini-responsibilities).
+An Air-only instruction rules out fallback. Keep diagnosis read-only.
 
 - Compare the original failure with Terminal and a fresh session on the
   **same execution host** first. For a Mini SSH failure, also compare direct

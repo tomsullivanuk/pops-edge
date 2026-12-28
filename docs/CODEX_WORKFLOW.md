@@ -110,10 +110,13 @@ A changed candidate needs fresh validation.
 
 ### Publish and review
 
-1. Verify the Air's GitHub account, repository, current base, remote branch
-   and matching PRs immediately before writing. If the base moved, assess
-   the changes and revalidate affected behavior before continuing. Stop on
-   unexpected head changes or a conflicting PR.
+1. Use the Air by default. Publish directly from the verified Mini only when
+   the [fallback rules](../AGENTS.md#air-and-mini-responsibilities) permit it.
+   On the publishing host, check Git push access and the GitHub API account
+   separately, without a test write. Immediately before writing, verify the
+   repository, current base, remote branch and matching PRs. If the base moved,
+   assess the changes and revalidate affected behavior before continuing.
+   Stop on unexpected head changes or a conflicting PR.
 2. For a new branch, confirm the name is unused. For corrections, verify the
    existing draft and confirm its expected head is an ancestor of the new
    candidate. Push only the verified SHA to the named branch with a normal
