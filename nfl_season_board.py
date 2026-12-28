@@ -25,53 +25,112 @@ def separate_accounting_notes(result, accounting_issues):
     result['diagnostics']=[d for d in result['diagnostics'] if d not in result['accounting_notes']]
 
 
-def assemble(data_root,folders,candidate=None,now=None):
+def _withdraw_kickoff(observed, saved, issues, week):
+    """Keep an existing kickoff only when the saved schedule is provably newer."""
+    try:
+        return board.kalshi.aware(observed) >= board.kalshi.aware(saved)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        issues.append(dict(week=week, reason='Cannot verify schedule chronology. Kickoff withheld.'))
+        return True
+
+
+def season_candidate(root, now):
+    """Select by receipt before parsing. Older workbooks may use a legacy layout."""
+    from performance_reader import safe_path
+    records = []
+    for path in (root / 'forecasts/sources').glob('*/receipt.json'):
+        receipt = json.loads(safe_path(root, path.relative_to(root)).read_bytes())
+        records.append((source.timestamp(receipt['imported_at']), path.parent, receipt))
+    if not records:
+        raise ValueError('Select an ELWAY workbook to display the full season')
+    newest = max(item[0] for item in records)
+    latest = [item for item in records if item[0] == newest]
+    if len(latest) != 1 or newest > source.timestamp(now):
+        raise ValueError('Ambiguous or future ELWAY workbook receipt')
+    _, folder, receipt = latest[0]
+    raw = safe_path(root, folder.relative_to(root) / 'source.xlsx').read_bytes()
+    if source.digest(raw) != receipt['source_sha256'] or folder.name != receipt['source_sha256']:
+        raise ValueError('Workbook identity mismatch')
+    timing = folder / 'file-time.json'
+    file_time = None
+    if timing.exists() or timing.is_symlink():
+        from nfl_forecast_time import validate
+        file_time = json.loads(safe_path(root, timing.relative_to(root)).read_bytes())
+        validate(file_time, raw, receipt['imported_at'])
+    parsed = excel.parse(raw, file_time)
+    if source.timestamp(parsed['updated_at']) > newest:
+        raise ValueError('Invalid workbook chronology')
+    return dict(source=receipt, **parsed)
+
+
+def _latest_activity(root, snapshots, folders, season, now):
+    """Use one verified export. Neither file order nor folder name breaks a tie."""
+    from nfl_accounting import latest_activity
+    paired = latest_activity(root, now)
+    choices = [(source.timestamp(paired[0]), *paired)] if paired else []
+    for folder, snap in zip(folders, snapshots):
+        activity = snap.get('activity')
+        if snap['season'] != season or not activity:
+            continue
+        stamp = activity['imported_at']
+        observed = source.timestamp(stamp)
+        if observed > source.timestamp(now):
+            continue
+        raw = (Path(folder) / 'inputs/activity.csv').read_bytes()
+        if source.digest(raw) != activity['source_sha256']:
+            raise ValueError('Saved activity changed after replay')
+        choices.append((observed, stamp, raw))
+    if not choices:
+        return None
+    newest = max(item[0] for item in choices)
+    tied = [(stamp, raw) for at, stamp, raw in choices if at == newest]
+    if len({raw for _, raw in tied}) != 1:
+        raise ValueError('Conflicting activity imports at the same timestamp')
+    return min(tied)
+
+
+def assemble(data_root,folders,candidate=None,now=None,additional_schedule_root=None):
     now=now or source.now();root=Path(data_root)
+    folders = list(folders)
     snapshots=[board.replay(p,check_html=False) for p in folders]
     if candidate is None:
-        records=[]
-        for p in root.glob('forecasts/sources/*/receipt.json'):
-            receipt=json.loads(p.read_text());raw=(p.parent/'source.xlsx').read_bytes()
-            if source.digest(raw)!=receipt['source_sha256']:raise ValueError('Workbook identity mismatch')
-            time_path=p.parent/'file-time.json'
-            file_time=json.loads(time_path.read_text()) if time_path.exists() else None
-            if file_time:
-                from nfl_forecast_time import validate
-                validate(file_time,raw,now)
-            parsed=excel.parse(raw,file_time);records.append(dict(source=receipt,**parsed))
-        if not records:raise ValueError('Select an ELWAY workbook to display the full season')
-        candidate=max(records,key=lambda r:(r['source']['imported_at'],r['source']['source_sha256']))
-    season=candidate['season'];saved={};activities=[]
+        candidate = season_candidate(root, now)
+    season=candidate['season'];saved={}
     for snap in snapshots:
         if snap['season']!=season:continue
-        activities.append(snap.get('activity',{}))
         for g in snap['games']:
             key=(g['week'],g['home'],g['away'])
             if key not in saved or snap['generated_at']>saved[key][0]['generated_at']:saved[key]=(snap,g)
     # Use verified observations for both unknown dates and sporting results.
-    observations,completion_issues=completion.latest(root,season,now)
+    observations,completion_issues=completion.latest(
+        root, season, now, additional_root=additional_schedule_root)
     undated={}
     for receipt in observations.values():
         if receipt.get('error'):continue
         for g in receipt['games']:
             if g['kickoff'] is None:undated[(g['week'],g['home'],g['away'])]=(g,receipt['observed_at'])
-    # Reparse only the newest selected activity export across all known games.
-    # Weekly overlays contain only that week's matches; never add older exports.
-    choices=[(snap['activity']['imported_at'],Path(folder),snap['activity']) for folder,snap in zip(folders,snapshots) if snap['season']==season and snap.get('activity')]
-    activity=None
-    if choices:
-        at,folder,_=max(choices,key=lambda x:(x[0],str(x[1])))
-        from nfl_activity import activity_map,parse_current
-        raw=(folder/'inputs/activity.csv').read_bytes()
-        all_games={'games':[pair[1] for pair in saved.values()]}
-        activity=parse_current(raw,at,activity_map(raw,folder/'inputs',all_games))
+    from nfl_activity import transaction_games, parse_transactions
+    schedule = transaction_games(observations)
+    activity = None
+    try:
+        recent = _latest_activity(root, snapshots, folders, season, now)
+        if recent:
+            at, raw = recent
+            activity = parse_transactions(raw, at, schedule)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        completion_issues.append(dict(reason='Accounting activity unavailable: '+str(exc)))
     games=[]
     for row in candidate['rows']:
         key=(row['week'],row['home'],row['away']);pair=saved.get(key)
         if pair:
             snap,original=pair;g=deepcopy(original)
+            if (snap['forecast_updated_at']==candidate['updated_at'] and 'neutral' in row and 'neutral' in g and g['neutral']==row['neutral']
+                and all(o['payout'] and o['displayed_win']==row[role+'_win']
+                        for role in ('home','away') for o in g['outcomes'] if o['team']==g[role])):
+                g['sheet_forecast']=snap['forecast_updated_at']
             g['source_note']=('File creation time — publication-time proxy ' if snap.get('forecast_time_basis') else 'ELWAY updated ')+display_time(snap['forecast_updated_at'])+' · Prices captured '+display_time(snap['capture_completed_at'])
-            if key in undated and undated[key][1]>=snap.get('schedule_received_at',''):
+            if key in undated and _withdraw_kickoff(
+                    undated[key][1], snap.get('schedule_received_at'), completion_issues, row['week']):
                 g['kickoff']=None
                 g['source_note']+=' · Schedule received '+display_time(undated[key][1])+' · Date/time TBD'
             done=False  # Sporting finality comes from validated official summaries below.
@@ -99,18 +158,9 @@ def assemble(data_root,folders,candidate=None,now=None):
     if candidate.get('file_time'):result['forecast_time_basis']=candidate['file_time']['rule']
     if activity:result['activity']=activity
     from nfl_accounting import load
-    result['accounting'], accounting_issues = load(root, games, now)
+    result['accounting'], accounting_issues = load(root, schedule, now)
     result['accounting_enabled'] = (root/'accounting').exists()
     result['diagnostics'].extend(accounting_issues)
-    if choices and result['accounting_enabled']:
-        from nfl_accounting import latest_activity
-        try:
-            recent = latest_activity(root, now)
-            if recent and (not activity or board.kalshi.aware(recent[0]) >= board.kalshi.aware(activity['imported_at'])):
-                at, raw = recent
-                result['activity'] = parse_current(raw, at, activity_map(raw,folder/'inputs',{'games':games}))
-        except (OSError, ValueError, KeyError) as exc:
-            result['diagnostics'].append(dict(reason='Accounting activity unavailable: '+str(exc)))
     # Only clean, matched trade-only records qualify for an informational notice.
     # Missing closures, duplicate activity and other discrepancies stay warnings.
     separate_accounting_notes(result, accounting_issues)
@@ -134,8 +184,47 @@ def contract_result(game, side, yes_team):
     return '<span class="result-mark '+kind+'" role="img" aria-label="'+esc(note)+'" title="'+esc(note)+'">'+icon+'</span>'
 
 
+def _unattached_transactions(data):
+    displayed = {(game['game_id'], outcome['team'])
+                 for game in data['games'] for outcome in game['outcomes']}
+    def missing(row):
+        return (row['game_id'], row['team']) not in displayed
+
+    lots = [row for row in data['accounting'] if missing(row)]
+    trades = [row for row in (data.get('activity') or {}).get('trades', []) if missing(row)]
+    if not lots and not trades:
+        return ''
+    parts = ['<section class="panel"><h2>Verified transactions without a matching season row</h2>',
+             '<p>The verified game is missing from this view or its ID differs from the saved comparison. '
+             'Closed lots already count in season accounting. Trade records are shown separately.</p>']
+    if lots:
+        parts.append('<h3>Reconciled closed lots</h3><ul>')
+        for row in lots:
+            parts.append(f"<li>{esc(row['ticker'])} · {esc(row['side'].upper())} · "
+                         f"Game {esc(row['game_id'])} · Net profit {dollars(row['profit'], True)}</li>")
+        parts.append('</ul>')
+    if trades:
+        parts.append('<h3>Recorded trades</h3><ul>')
+        for row in trades:
+            parts.append(f"<li>{esc(row['ticker'])} · {esc(row['side'].upper())} · "
+                         f"Game {esc(row['game_id'])} · {esc(row['quantity'])} contracts · "
+                         f"{esc(row['at'])}</li>")
+        parts.append('</ul>')
+    return ''.join(parts) + '</section>'
+
+
 def render(data):
     html=weekly_render(data)
+    if data.get('accounting_enabled'):
+        lots = data['accounting']
+        count = len(lots)
+        from nfl_accounting import purchase_key
+        purchases = len({purchase_key(row) for row in lots})
+        note = (f'<p class="activity-note">Season accounting includes {count} reconciled closed lots across {purchases} purchases. '
+                'The table shows games in the selected ELWAY workbook. '
+                'Closed lots count once, including those listed separately below.</p>')
+        html = html.replace('<div class="scroll">', note+_unattached_transactions(data)+'<div class="scroll">', 1)
+    html=html.replace('</style>', '.archived-price{color:#93551f;font-weight:600}.archived-gap{background:#fff7e8}.comparison-note{font-size:12px;color:#64748b;margin:0 0 14px}</style>',1)
     html=html.replace('</style>', 'tbody[data-completed="true"] .contract{background:#e5e7eb;color:#4b5563;border-color:#d1d5db}</style>',1)
     html=html.replace('</style>', '.result-mark{display:inline-flex;align-items:center;justify-content:center;margin-left:7px;width:20px;height:20px;border-radius:50%;font-size:16px;font-weight:700;vertical-align:middle}.result-mark.aligned{color:#26704c;background:#edf5f0}.result-mark.opposed{color:#a34b48;background:#fbefee}.result-mark.tie{color:#64748b;background:#eef0f3}.result-legend{font-size:12px;color:#64748b;margin:0 0 14px}.result-legend .result-mark{margin:0 3px 0 12px}.result-legend .result-mark:first-child{margin-left:0}.contract-result{display:inline-flex;flex-flow:row nowrap;align-items:center;gap:8px;white-space:nowrap}.contract-result .contract{display:inline-block;flex:none}.contract-result .result-mark{display:inline-flex;flex:none;margin:0}.betsheet th:nth-child(4),.betsheet td:nth-child(4){width:150px;min-width:150px;white-space:nowrap}.betsheet th:nth-child(6),.betsheet td:nth-child(6){width:180px;min-width:180px}.betsheet th:nth-child(5),.betsheet td:nth-child(5){width:112px;min-width:112px}.betsheet th:nth-child(7),.betsheet td:nth-child(7){width:140px;min-width:140px}.betsheet th:nth-child(9),.betsheet td:nth-child(9){width:100px;min-width:100px}.betsheet th:nth-child(10),.betsheet td:nth-child(10){width:72px}'+'</style>',1)
     html=html.replace('<div class="scroll">', '<p class="result-legend"><span class="result-mark aligned">✓</span> Matched final result <span class="result-mark opposed">×</span> Did not match <span class="result-mark tie">—</span> Tie · Game result only; separate from your payout or profit.</p>'+'<div class="scroll">',1)
@@ -168,19 +257,21 @@ def render(data):
                 if result.get('url'):note+=' · '+esc(result['url'])
                 note+='</p><p>'+esc('; '.join(result.get('issues',[])))+'</p><p>Saved source: '+esc(result.get('source',''))+'</p>'
             section=section.replace('<p>ELWAY win:', note+'<p>ELWAY win:')
+            displayed_gap=re.search(r'data-gap="([^"]*)"', section)[1]
             historical=o.get('historical')
             if historical:
                 route=historical['route'];value=historical['outcome']['payout']
                 gap=Decimal(value['central'])-Decimal(route['cost']['total'])
                 main,rest=section.split('</tr>',1)
                 cells=list(re.finditer(r'<td\b[^>]*>.*?</td>',main,re.S))
-                # Manual sorts use full-precision values; tbody data-gap stays empty
-                # so historical rows remain outside current filters and counts.
+                # Filter the displayed saved economics independently of current
+                # eligibility. data-gap remains empty for archived comparisons.
+                displayed_gap=str(gap)
                 replacements=[
                     '<td><span class="contract">'+esc(route['side'].upper()+' '+route['yes_team'])+'</span></td>',
                     '<td class="num" data-sort="'+esc(value['central'])+'">'+dollars(value['central'])+'</td>',
-                    '<td class="num" data-sort="'+esc(route['cost']['price'])+'">'+dollars(route['cost']['price'])+'<small>'+esc(display_time(route['book_received_at']))+'</small></td>',
-                    '<td class="num gap" data-sort="'+esc(gap)+'">'+dollars(gap,True)+'</td>']
+                    '<td class="num" data-sort="'+esc(route['cost']['price'])+'">'+dollars(route['cost']['price'])+'<small class="archived-price">Archived price</small><small>'+esc(display_time(route['book_received_at']))+'</small></td>',
+                    '<td class="num gap archived-gap" data-sort="'+esc(gap)+'">'+dollars(gap,True)+'</td>']
                 for index in range(6,2,-1):
                     cell=cells[index];main=main[:cell.start()]+replacements[index-3]+main[cell.end():]
                 detail=('<p><b>Historical comparison</b> · quote captured '+esc(display_time(route['book_received_at']))+
@@ -189,13 +280,14 @@ def render(data):
                         ' · '+esc(route['side'].upper())+' · original ELWAY win '+esc(historical['outcome']['displayed_win'])+
                         ' · original contract value '+dollars(value['central'])+' · estimated fee '+dollars(route['cost']['estimated_fee'])+
                         ' · total one-contract cost '+dollars(route['cost']['total'])+'. '+esc(historical['fee_model'])+
-                        '. These saved values are excluded from current comparisons and difference filters.</p><p>Saved source: '+esc(historical['source_bundle'])+'</p>')
+                        '. These archived values can be filtered by their saved difference, but remain excluded from current comparisons.</p><p>Saved source: '+esc(historical['source_bundle'])+'</p>')
                 rest=rest.replace('<td colspan="10">','<td colspan="10">'+detail,1)
                 rest=rest.replace('<p>ELWAY win:', '<p>Latest snapshot ELWAY win:')
                 rest=rest.replace('<p>ELWAY payout range:', '<p>Latest snapshot ELWAY payout range:')
                 section=main+'</tr>'+rest
             elif not any(r['usable'] for r in o['routes']):
                 section=section.replace('<td>—</td>','<td>—<small>No saved pregame comparison</small></td>',1)
+            section=section.replace('data-gap="', 'data-displayed-gap="'+esc(displayed_gap)+'" data-archived="'+str(bool(historical)).lower()+'" data-gap="',1)
             main,rest=section.split('</tr>',1)
             badge=re.search(r'<span class="contract">(YES|NO) ([A-Z]+)</span>',main)
             if badge:
@@ -217,21 +309,22 @@ def render(data):
     html=html.replace("const term=document.getElementById('search').value.trim().toUpperCase();", "const term='';")
     html=html.replace("document.getElementById('search').addEventListener('input',filter);", '')
     html=html.replace('<label><input id="positive" type="checkbox"> Positive differences only</label>', '<label>Difference after fee <select id="positive"><option value="">All</option><option value="0">Greater than $0.00</option><option value="0.05">Greater than $0.05</option><option value="0.075">Greater than $0.075</option><option value="0.10">Greater than $0.10</option></select></label><label><input id="omitCompleted" type="checkbox"> Omit completed games</label>')
-    html=html.replace("document.getElementById('positive').checked&&!(g.dataset.gap!==''&&Number(g.dataset.gap)>0)", "document.getElementById('positive').value!==''&&!(g.dataset.gap!==''&&Number(g.dataset.gap)>Number(document.getElementById('positive').value))")
+    html=html.replace("document.getElementById('positive').checked&&!(g.dataset.gap!==''&&Number(g.dataset.gap)>0)", "document.getElementById('positive').value!==''&&!(g.dataset.displayedGap!==''&&Number(g.dataset.displayedGap)>Number(document.getElementById('positive').value))")
     a=html.index('function age(){');b=html.index('</script>',a)
     html=html[:a]+html[b:]
     html=html.replace("let n=0;groups.forEach", "const week=document.getElementById('seasonWeek').value,team=document.getElementById('seasonTeam').value,omitCompleted=document.getElementById('omitCompleted').checked;let n=0;groups.forEach")
-    html=html.replace("g.hidden=!g.dataset.search.includes(term)","g.hidden=(week!==''&&g.dataset.week!==week)||(team!==''&&!g.dataset.search.split(' ').includes(team))||(omitCompleted&&g.dataset.completed==='true')||!g.dataset.search.includes(term)")
-    html=html.replace("document.getElementById('count').textContent=n+' outcomes shown';", "const visible=groups.filter(g=>!g.hidden),gaps=visible.filter(g=>g.dataset.gap!=='').map(g=>Number(g.dataset.gap));document.getElementById('count').textContent=new Set(visible.map(g=>g.dataset.game)).size+' games · '+n+' outcomes shown · '+gaps.length+' current comparable outcomes';")
+    html=html.replace("g.hidden=!g.dataset.search.includes(term)","g.hidden=(document.getElementById('freshOnly')?.checked&&g.dataset.gap==='')||(week!==''&&g.dataset.week!==week)||(team!==''&&!g.dataset.search.split(' ').includes(team))||(omitCompleted&&g.dataset.completed==='true')||!g.dataset.search.includes(term)")
+    html=html.replace("document.getElementById('count').textContent=n+' outcomes shown';", "const visible=groups.filter(g=>!g.hidden),gaps=visible.filter(g=>g.dataset.gap!=='').map(g=>Number(g.dataset.gap)),recent=visible.filter(g=>g.dataset.freshness==='Recent'),stale=visible.filter(g=>g.dataset.freshness==='Stale'),archived=visible.filter(g=>g.dataset.archived==='true');document.getElementById('count').textContent=new Set(visible.map(g=>g.dataset.game)).size+' games · '+n+' outcomes shown · '+gaps.length+' current comparable outcomes · '+recent.length+' recent · '+stale.length+' stale · '+archived.length+' archived comparisons';")
     extra="document.querySelectorAll('#seasonWeek,#seasonTeam,#omitCompleted').forEach(e=>e.addEventListener('change',filter));"
     html=html.replace('</script>',extra+'</script>')
+    html=html.replace('<div class="scroll">', '<p class="comparison-note">Difference filters use the displayed saved values. Archived prices are historical, not current quotes. Filtering does not refresh prices.</p><div class="scroll">',1)
     # A composite view has no single source capture or verification time.
     a=html.index('<p>File creation time — publication-time proxy' if data.get('forecast_time_basis') else '<p>ELWAY updated:');b=html.index('</p>',a)+4
-    html=html[:a]+'<p>Full-season view assembled: '+esc(display_time(data['generated_at']))+'. Individual game source times appear in Details. Price captures vary by week; archived prices are excluded from positive differences. Filtering does not refresh prices. Workbook-only games show probabilities as an unverified preview; no contract value or difference is inferred.</p>'+html[b:]
+    html=html[:a]+'<p>Full-season view assembled: '+esc(display_time(data['generated_at']))+'. Individual game source times appear in Details. Price captures vary by week; archived prices remain historical when filtered by saved difference. Filtering does not refresh prices. Workbook-only games show probabilities as an unverified preview; no contract value or difference is inferred.</p>'+html[b:]
     if data.get('forecast_time_basis'):
         html=html[:a]+'<p>File creation time — publication-time proxy. Publisher update time and model age are unknown.</p>'+html[a:]
     html=html.replace('<p><a href="comparison.json">Saved comparison data</a> · <a href="complete.json">Manifest</a></p>','')
-    html=html.replace('Missing or excluded quotes stay at the bottom and have no numeric difference.', 'Historical comparisons retain their original values and dated quote, but stay outside current comparison ranking and difference filters. Missing comparisons stay unavailable.')
+    html=html.replace('Missing or excluded quotes stay at the bottom and have no numeric difference.', 'Historical comparisons retain their original values and dated quote. Difference filters include their displayed saved values; current-comparison eligibility is unchanged. Missing comparisons stay unavailable.')
     if data['diagnostics']:
         html=html.replace('<div class="scroll">','<p class="reason">Some saved history or official results could not be verified. See calculation notes for details.</p><div class="scroll">',1)
     if data.get('accounting_enabled'):

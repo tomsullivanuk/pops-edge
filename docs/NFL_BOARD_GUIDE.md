@@ -131,7 +131,7 @@ Verified claims from a partial tie can exclude competing matches only. When
 all tied receipts verify but disagree, only common game IDs with identical
 season, week, teams, neutral flag and known kickoff instant can survive as
 transaction identities. These fields confer no score, winner or quote authority.
-Financial consumers and the second-store route are separate integration work.
+Season accounting uses these identities and exclusions as described in NFL_ACCOUNTING.md. The default web route still uses one store.
 
 Completed games have grey Contract badges; other games retain green badges,
 including games in progress. Badge colour represents completion, not quote

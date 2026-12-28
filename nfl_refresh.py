@@ -258,11 +258,17 @@ class Workflow:
             from nfl_accounting import save
             activity, _ = self.file_bytes(payload.get('activity'), '.csv')
             pnl, _ = self.file_bytes(payload.get('pnl'), '.csv')
-            result = save(self.data, activity, pnl, kalshi.utc())
-            self.status = dict(state='attention' if result['issues'] else 'complete', updated=True,
-                message=f"Accounting imported: {result['positions']} reconciled closed positions. " +
-                (f"{len(result['issues'])} markets need review. See Bet Sheet calculation notes. " if result['issues'] else '') +
-                'Prices were not refreshed.')
+            from nfl_accounting import load, review_items
+            at = kalshi.utc()
+            save(self.data, activity, pnl, at)
+            coverage = {}
+            lots, issues = load(self.data, None, at, coverage=coverage)
+            review = review_items(issues, coverage)
+            self.status = dict(state='attention' if review else 'complete', updated=True,
+                message=f"Accounting imported. {len(lots)} closed NFL lots across saved exports. " +
+                (f"{len(review)} accounting issues need review. " if review else '') +
+                (f"{len(issues)-len(review)} markets have trades without confirmed closes. " if len(issues)>len(review) else '') +
+                'See the season table for game matching and coverage. Prices were not refreshed.')
             return self.status
         finally:self.lock.release()
 

@@ -37,7 +37,27 @@ def second(value):
     return aware(value).astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def reconcile(activity_raw, pnl_raw, at):
+def split_opening(activity, ticker, matches, quantity, fee, price):
+    """Require one filled order and a unique full fill. Never break ties by row order."""
+    trades = [trade for _, trade in matches]
+    stamps = {r['Original_Date'] for r in trades}
+    ids = {r.get('Market_Id') for r in trades}
+    if len(stamps) != 1 or len(ids) != 1 or not all(ids):
+        return []
+    orders = [r for r in activity if r['type'] == 'Order' and r['Market_Ticker'] == ticker
+              and r['Original_Date'] in stamps and r.get('Market_Id') in ids]
+    if (len(orders) != 1 or orders[0].get('Status') != 'Filled'
+            or not orders[0].get('Filled') or not orders[0].get('Remaining')
+            or number(orders[0]['Remaining']) != 0
+            or number(orders[0]['Filled']) != sum(number(r['Amount_In_Dollars']) for r in trades)):
+        return []
+    return [(i, r) for i, r in matches
+            if number(r['Amount_In_Dollars']) == quantity
+            and number(r['Price_In_Cents']) / 100 == price
+            and number(r['Fee_In_Dollars']) <= fee < number(r['Fee_In_Dollars']) + D('.01')]
+
+
+def reconcile(activity_raw, pnl_raw, at, *, ticker_prefix='KXNFLGAME-'):
     """Accept only complete, uniquely corroborated closed ticker histories.
 
     Partial or ambiguous histories remain review items, never inferred holdings.
@@ -48,7 +68,7 @@ def reconcile(activity_raw, pnl_raw, at):
     pnl = rows(pnl_raw, PNL_FIELDS)
     groups = defaultdict(list)
     for i, r in enumerate(pnl, 2):
-        if r['market_ticker'].startswith('KXNFLGAME-'):
+        if r['market_ticker'].startswith(ticker_prefix):
             groups[r['market_ticker']].append((i, r))
     accounts = {r['subtrader_id'] for _, rs in groups.items() for _, r in rs}
     if len(accounts) > 1:
@@ -85,6 +105,9 @@ def reconcile(activity_raw, pnl_raw, at):
                 def execution(timestamp, direction, price, fee, role):
                     matches = [(i, t) for i, t in enumerate(trades)
                                if second(t['Original_Date']) == timestamp and t['Direction'].lower() == direction]
+                    if len(matches) > 1 and role == 'opening' and ticker.startswith('KXNFLGAME-'):
+                        matches = split_opening(activity, ticker, matches, q, fee,
+                                                price if direction == 'yes' else 1 - price)
                     if len(matches) != 1:
                         raise ValueError('Missing or ambiguous ' + role + ' execution')
                     index, trade = matches[0]
@@ -128,7 +151,7 @@ def reconcile(activity_raw, pnl_raw, at):
             accepted.append(dict(ticker=ticker, account=next(iter(accounts)), lots=lots))
         except (ValueError, ArithmeticError, KeyError) as exc:
             issues.append(dict(ticker=ticker, reason=str(exc)))
-    activity_tickers = {r['Market_Ticker'] for r in activity if r['Market_Ticker'].startswith('KXNFLGAME-') and r['type'] in ('Trade', 'Settlement')}
+    activity_tickers = {r['Market_Ticker'] for r in activity if r['Market_Ticker'].startswith(ticker_prefix) and r['type'] in ('Trade', 'Settlement')}
     for ticker in sorted(activity_tickers - groups.keys()):
         issues.append(dict(ticker=ticker, reason='No closed position in selected P&L window; open balance unconfirmed'))
     return accepted, issues
@@ -147,11 +170,15 @@ def save(root, activity, pnl, at):
     return dict(positions=sum(len(r['lots']) for r in accepted), issues=issues)
 
 
-def load(root, games, now):
+def load(root, games, now, *, coverage=None):
     """Union closed lots across windows; conflicting observations never win by order."""
     variants = defaultdict(dict)
     capacities = defaultdict(lambda: D(0))
     issues, pending = [], {}
+    settled = set()
+    pairs = set()
+    verified_settlements = {}
+    missing_closes = []
     for path in sorted((Path(root)/'accounting').glob('*/complete.json')):
         try:
             receipt = json.loads(path.read_text())
@@ -164,12 +191,40 @@ def load(root, games, now):
             if source.digest(a) != receipt['activity_sha256'] or source.digest(p) != receipt['pnl_sha256']:
                 raise ValueError('Accounting source fingerprint mismatch')
             records, warnings = reconcile(a, p, receipt['imported_at'])
+            # A rolling export can lose a settlement while retaining all trades.
+            # Compare complete multisets, including multiplicity and account.
+            from nfl_activity import REQUIRED
+            trades, pnl = defaultdict(list), defaultdict(list)
+            settlements = set()
+            for row in rows(a, REQUIRED):
+                ticker = row['Market_Ticker']
+                if row['type'] == 'Settlement':
+                    settlements.add(ticker)
+                elif row['type'] == 'Trade':
+                    trades[ticker].append(tuple(row[k] for k in sorted(REQUIRED)))
+            for row in rows(p, PNL_FIELDS):
+                pnl[row['market_ticker']].append(tuple(row[k] for k in sorted(PNL_FIELDS)))
+
+            def signature_for(ticker):
+                return ticker, tuple(sorted(trades[ticker])), tuple(sorted(pnl[ticker]))
+
+            settled.update(settlements)
+            pairs.add((receipt['activity_sha256'], receipt['pnl_sha256']))
+            observed = aware(receipt['imported_at'])
             for warning in warnings:
+                ticker = warning['ticker']
+                if (warning['reason'] == 'Missing or ambiguous closing execution'
+                        and ticker not in settlements):
+                    missing_closes.append((signature_for(ticker), observed, warning))
+                    continue
                 old = pending.get(warning['ticker'])
                 if old is None or old['reason'].startswith('No closed position'):
                     pending[warning['ticker']] = warning
             for record in records:
                 ticker = record['ticker']
+                if any(lot['kind'] == 'settlement' for lot in record['lots']):
+                    key = signature_for(ticker)
+                    verified_settlements[key] = min(observed, verified_settlements.get(key, observed))
                 grouped = defaultdict(list)
                 openings = defaultdict(lambda: D(0))
                 for lot in record['lots']:
@@ -185,6 +240,11 @@ def load(root, games, now):
         except (OSError, ValueError, KeyError, ArithmeticError) as exc:
             # An unreadable snapshot could contradict an older financial result.
             return [], [dict(reason='Accounting history unavailable: '+str(exc), source=str(path))]
+    # Directory order is by digest. Only an earlier, fully verified settlement
+    # can explain a missing close. Never reconstruct or replace a source row.
+    for signature, observed, warning in missing_closes:
+        if verified_settlements.get(signature, observed) >= observed:
+            pending[warning['ticker']] = warning
     conflicts = {key[1] for key, values in variants.items() if len(values) != 1}
     allocated = defaultdict(lambda: D(0))
     for key, values in variants.items():
@@ -196,33 +256,30 @@ def load(root, games, now):
     if len({key[0] for key in variants}) > 1:
         return [], [dict(reason='Accounting history contains multiple accounts')]
     result = []
+    from nfl_activity import transaction_map
+    contracts = transaction_map(games) if games is not None else None
     for key, values in sorted(variants.items()):
         if key[1] in conflicts:
             continue
         record = next(iter(values.values()))
-        # Exact ticker/team/date identity; never relax quote matching.
-        matches = []
-        for g in games:
-            if not g.get('kickoff'):
-                continue
-            from zoneinfo import ZoneInfo
-            date = aware(g['kickoff']).astimezone(ZoneInfo('America/New_York'))
-            stamp = date.strftime('%y%b%d').upper()
-            for yes in (g['home'], g['away']):
-                if record['ticker'] == f"KXNFLGAME-{stamp}{g['away']}{g['home']}-{yes}":
-                    matches.append((g, yes))
-        if len(matches) != 1:
+        if contracts is None:  # Import status only, before schedule matching.
+            result.extend(dict(lot, ticker=record['ticker']) for lot in record['lots'])
+            continue
+        match = contracts.get(record['ticker'])
+        if not match:
             issues.append(dict(ticker=record['ticker'], reason='Accounting has no unique game match'))
             continue
-        g, yes = matches[0]
+        yes = match['yes_team']
         for lot in record['lots']:
-            result.append(dict(**lot, ticker=record['ticker'], game_id=g['game_id'], yes_team=yes,
-                               team=yes if lot['side']=='yes' else next(t for t in (g['home'],g['away']) if t!=yes),
+            result.append(dict(**lot, ticker=record['ticker'], game_id=match['game_id'], yes_team=yes,
+                               team=yes if lot['side']=='yes' else match['opponent'],
                                source=record['source'], imported_at=record['imported_at']))
     for ticker in sorted(conflicts):
         issues.append(dict(ticker=ticker, reason='Conflicting overlapping P&L lots; accounting needs review'))
     known = {r['ticker'] for r in result}
     issues.extend(w for ticker,w in pending.items() if ticker not in known and ticker not in conflicts)
+    if coverage is not None:
+        coverage.update(pairs=pairs, settled=settled)
     return result, issues
 
 
@@ -243,3 +300,35 @@ def latest_activity(root, now):
     if len({c[1] for c in newest}) != 1:
         raise ValueError('Conflicting activity imports at the same timestamp')
     return newest[0][0], newest[0][2]
+
+
+def purchase_key(row):
+    return row['ticker'], row['side'], row['opened']
+
+
+def summarize(rows):
+    risk = sum((r['risk'] for r in rows), D(0))
+    profit = sum((r['profit'] for r in rows), D(0))
+    return risk, profit, profit/risk if risk else None
+
+
+def purchases(rows):
+    groups = defaultdict(list)
+    for r in rows:
+        groups[purchase_key(r)].append(r)
+    returns = [summarize(group)[2] for group in groups.values()]
+    equal = sum(returns)/len(returns) if returns and None not in returns else None
+    return len(groups), equal
+
+
+def review_items(issues, coverage, games=None, now=None):
+    # Future trade-only markets have no realized P&L yet. Never assume a holding.
+    future = set()
+    if games is not None:
+        from nfl_activity import transaction_map
+        kickoff = {g['game_id']: g.get('kickoff') for g in games}
+        future = {t for t, m in transaction_map(games).items()
+                  if aware(kickoff[m['game_id']]) > aware(now)}
+    return [i for i in issues if not i.get('reason', '').startswith('No closed position')
+            or i.get('ticker') in coverage.get('settled', set())
+            or (games is not None and i.get('ticker') not in future)]

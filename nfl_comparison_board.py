@@ -240,16 +240,26 @@ def replay(folder,check_html=True):
         from nfl_activity import parse,market_map,parse_current,parse_v2,activity_map
         receipt=json.loads((folder/'inputs/activity-receipt.json').read_text())
         raw=(folder/'inputs/activity.csv').read_bytes()
-        rebuilt['activity']=(parse(raw,receipt['imported_at'],market_map(folder/'inputs',rebuilt)) if data['activity']['schema']=='nfl-activity-markers-v1' else (parse_v2 if data['activity']['schema']=='nfl-activity-settlements-v2' else parse_current)(raw,receipt['imported_at'],activity_map(raw,folder/'inputs',rebuilt)))
+        schema = data['activity']['schema']
+        if schema == 'nfl-activity-settlements-v4':
+            from nfl_activity import parse_transactions
+            rebuilt['activity'] = parse_transactions(raw, receipt['imported_at'], rebuilt['games'])
+        elif schema == 'nfl-activity-markers-v1':
+            rebuilt['activity'] = parse(raw, receipt['imported_at'], market_map(folder/'inputs', rebuilt))
+        elif schema in ('nfl-activity-settlements-v2', 'nfl-activity-settlements-v3'):
+            parser = parse_v2 if schema == 'nfl-activity-settlements-v2' else parse_current
+            rebuilt['activity'] = parser(raw, receipt['imported_at'], activity_map(raw, folder/'inputs', rebuilt))
+        else:
+            raise ValueError('Unsupported activity schema')
         if receipt['source_sha256']!=rebuilt['activity']['source_sha256']:raise ValueError('Activity receipt mismatch')
     if data!=rebuilt or check_html and (folder/'board.html').read_text()!=render(rebuilt):raise ValueError('Board differs from source inputs')
     return data
 
 
 def add_activity(folder,data,activity):
-    from nfl_activity import parse,market_map,parse_current,parse_v2,activity_map
+    from nfl_activity import parse_transactions
     raw=Path(activity).read_bytes();at=kalshi.utc()
-    overlay=parse_current(raw,at,activity_map(raw,folder/'inputs',data))
+    overlay=parse_transactions(raw,at,data['games'])
     forecast.write_once(folder/'inputs/activity.csv',raw)
     forecast.write_once(folder/'inputs/activity-receipt.json',forecast.encode(dict(imported_at=at,source_sha256=forecast.digest(raw))))
     return {**data,'activity':overlay}

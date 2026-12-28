@@ -112,3 +112,40 @@ Recorded wager shows purchase cost including opening fees per contract. **Procee
 numeric sort uses gross proceeds. Details retain full-precision costs, fees,
 proceeds, profit, source directory, and opening/closing/import times. Unmatched
 activity does not gain an assumed purchase amount or expected payout.
+
+## Season transaction identity and purchase grouping
+
+Select the newest workbook receipt by instant before parsing its contents. An
+older layout must not prevent the current season view from loading. A future,
+ambiguous or damaged newest workbook cannot be replaced by an older one.
+
+Match the ledger and the activity export against the full verified schedule
+for the selected season. A caller may explicitly provide a second schedule
+store. The weekly evidence rules in NFL_BOARD_GUIDE.md apply across both.
+A disputed outcome may supply only a common verified transaction identity.
+A partial receipt tie may exclude a competing identity but cannot establish one.
+A reused game ID or ticker is ineligible even when removing one competing
+record would make the remainder appear unique.
+
+Use the Eastern kickoff date, away and home teams in order, and exact YES team.
+Accept the complete JAC spelling of JAX for transactions only. These aliases
+cannot change quote selection, historical prices, scores or forecast research.
+Replay activity versions 1–3 using their original matching rules. New overlays
+use version 4. Prefer the latest verified activity export by instant and withhold
+conflicting same-time exports. Show verified transactions absent from the
+selected workbook separately without fabricating a forecast or counting the
+profit twice. Archived differences are historical display values only.
+
+A purchase groups closed lots sharing ticker, side and opening timestamp.
+Multiple opening executions require one corroborating fully filled order and
+unique allocations matching quantity, price and fee precision. Reject ambiguous,
+overlapping and partial histories. Preserve the original costs, proceeds and fees.
+An earlier verified settlement can explain a missing close only for the same
+trade and P&L signature. No saved row is rewritten.
+
+The import summary counts cumulative reconciled lots before schedule matching.
+The season view requires a unique game match. A clean trade without a close
+is informational. Settlement evidence without corresponding realized P&L,
+ambiguity, and actual discrepancies remain visible. No holdings or realized
+profit are inferred from a score or a settlement notification. Accounting
+import does not fetch prices, schedules or combo metadata.
