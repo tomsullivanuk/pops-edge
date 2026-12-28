@@ -164,3 +164,11 @@ payout and any reported side quantities against the deduplicated closed lots.
 A missing optional quantity is unknown. An explicit zero is evidence.
 A fully sold position may have a later zero settlement. Conflicting evidence
 withholds the disputed market regardless of import order.
+
+For a fully sold market, a zero-payout settlement can report the gross
+executions on both sides. Accept this representation only when all lots
+are verified sales, the result is YES or NO, and each reported side equals
+the full quantity sold. Require both quantities for this exception. Check
+the same conditions on repeated settlement rows outside the realized window.
+Keep the original sale proceeds and profit. Do not add a second payment.
+Settlement chronology and market identity checks still apply.
