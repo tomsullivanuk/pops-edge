@@ -119,6 +119,20 @@ saved evidence could not establish a supported result; it is never hidden by
 Omit completed games. Account settlement information remains separate from the
 sporting result and final scores do not establish cash-out proceeds or profit.
 
+The default season caller still reads one schedule store. Callers that explicitly
+supply a second store to `nfl_completion.latest` compare weekly receipts by
+observation instant across both stores. Future receipts are ignored. Every
+latest tie retains its origins and is checked against its source bytes. Damage,
+disagreement or distinct payloads at that instant withhold the result without
+falling back. An invalid clock blocks its week. Unplaceable metadata raises a
+diagnostic and prevents completion from otherwise selected weeks.
+
+Verified claims from a partial tie can exclude competing matches only. When
+all tied receipts verify but disagree, only common game IDs with identical
+season, week, teams, neutral flag and known kickoff instant can survive as
+transaction identities. These fields confer no score, winner or quote authority.
+Financial consumers and the second-store route are separate integration work.
+
 Completed games have grey Contract badges; other games retain green badges,
 including games in progress. Badge colour represents completion, not quote
 freshness. The repetitive Historical comparison and Historical ELWAY labels

@@ -102,11 +102,19 @@ def capture(store,season,week,transport=fetch,clock=utc):
 
 
 def replay(folder, *, parse_rows=None):
+    folder = Path(folder)
+    return replay_bytes((folder/'receipt.json').read_bytes(), (folder/'source.html').read_bytes(),
+                        read_started=lambda: (folder/'started.json').read_bytes(),
+                        parse_rows=parse_rows)
+
+
+def replay_bytes(metadata, raw, *, read_started, parse_rows=None):
+    """Verify the same payload the caller will use to derive results."""
     parse_rows = parse_rows or parse
-    folder=Path(folder);r=json.loads((folder/'receipt.json').read_text());raw=(folder/'source.html').read_bytes()
+    r = json.loads(metadata)
     if r['schema']!=VERSION or r['url']!=url(r['season'],r['week']) or r['error'] or r['status']!=200:raise ValueError('Invalid schedule receipt')
     if digest(raw)!=r['raw_sha256'] or aware(r['completed_at'])<aware(r['started_at']):raise ValueError('Schedule integrity/chronology failure')
-    started=json.loads((folder/'started.json').read_text())
+    started = json.loads(read_started())
     if started!=dict(url=r['url'],started_at=r['started_at']):raise ValueError('Schedule start receipt mismatch')
     if parse_rows(raw,r['season'],r['week'])!=r['rows']:raise ValueError('Schedule differs from raw source')
     return r
