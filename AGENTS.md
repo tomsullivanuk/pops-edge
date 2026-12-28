@@ -47,6 +47,18 @@ Before changing code or deploying, check the relevant revision and local modific
 
 Access to a target grants no additional authority.
 
+### Air and Mini responsibilities
+
+At session start, run `hostname` and `whoami` before repository discovery. Report the verified execution context. For SSH, repeat both checks inside the remote session against the designated target. Keep machine identifiers and connection details private. Verify GitHub `main` and read its complete root `AGENTS.md` even when a deployment or development checkout is pinned.
+
+Unless the Product Owner specifies another environment, use this division of work.
+
+- **Mini, directly or over verified SSH** — Implement, commit and validate in isolation. Run production diagnostics, deployments, monitoring and scheduled jobs on the Mini. Normal operations must continue when the Air is offline.
+- **Air** — Use an isolated integration checkout and the Air's own authenticated GitHub access for authorized pushes, PR management and merges. Fetch the exact validated Git commit from the Mini. Verify the full commit ID, tree and change set before publication and the remote head afterward. Preserve the tested history.
+- **Direct Mini fallback** — If the Air cannot publish, follow the diagnostic protocol for access failures, report the switch and verify direct Mini execution, authentication and remote state before proceeding. Use only existing authorization that permits this route. An explicit Air-only instruction still applies. If neither route is available, retain the validated commit and pause publication.
+
+Follow the [Air and Mini workflow](docs/CODEX_WORKFLOW.md#air-and-mini-workflow). The Mini SSH session does not need GitHub write access for this workflow. Do not forward credentials or unlock the login Keychain to publish. A draft stays in draft through corrections and acceptance unless the Product Owner authorizes a transition. Merge and deployment each require explicit authorization.
+
 ## Roles
 
 Act as the Product Manager and Chief Architect for Pops’ Edge.
