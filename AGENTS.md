@@ -33,6 +33,8 @@ Do not modify files, create or switch branches, commit, push, tag, open or merge
 
 Discussion of a PR, architecture recommendation, implementation prompt, or implementation review does not by itself authorize implementation, commit, push, merge, or release.
 
+On an unexpected GitHub access failure, follow the [read-only diagnostic protocol](docs/GITHUB_ACCESS_DIAGNOSTICS.md) before retrying or requesting elevated permissions. Preserve the original error and approval prompt with secrets redacted. Record unavailable comparisons explicitly. This procedure grants no additional authority.
+
 ## Execution environment and deployment safety
 
 Before implementation, testing, integration, deployment, or operational work, verify where the relevant commands will run and which resources they will affect. For remote work, verify the target from within the remote session. Recheck when the target or scope changes and immediately before deployment or production modification.
