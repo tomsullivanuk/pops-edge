@@ -141,5 +141,27 @@ class HistoricalComparisonTests(unittest.TestCase):
         self.assertTrue(all('historical' not in o for o in data['games'][0]['outcomes']))
 
 
+    def test_f6_mixed_season_filters_keep_archived_gaps_separate(self):
+        import re
+        data = self.assemble('old', AT)
+        older = self.assemble()['games'][0]
+        older.update(game_id='previous', week=2)
+        del next(o for o in older['outcomes'] if o['team'] == 'NE')['historical']
+        data['games'].append(older)
+        html = render(data)
+        self.assertNotIn('dataset.freshness', html)
+        self.assertNotIn('freshOnly', html)
+        groups = [dict(re.findall(r'data-([a-z-]+)="([^"]*)"', tag))
+                  for tag in re.findall(r'<tbody [^>]+>', html)]
+        self.assertEqual(len(groups), 4)
+        self.assertEqual(sum(g['gap'] != '' for g in groups), 2)
+        self.assertEqual(sum(g['displayed-gap'] == '' for g in groups), 1)
+        positive = [g for g in groups if float(g['displayed-gap'] or '0') > 0.05]
+        self.assertEqual(len(positive), 2)
+        self.assertEqual([g['gap'] for g in positive if g['archived'] == 'true'], [''])
+        self.assertIn('Number(g.dataset.displayedGap)', html)
+        self.assertIn("visible.filter(g=>g.dataset.gap!==''", html)
+
+
 if __name__ == '__main__':
     unittest.main()

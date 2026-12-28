@@ -75,6 +75,62 @@ def market_map(inputs,data):
     return {t:v for t,v in result.items() if t not in duplicates}
 
 
+def transaction_games(observations):
+    """Only the selected official week can supply transaction identities."""
+    from collections import defaultdict
+    id_weeks, ticker_weeks = defaultdict(set), defaultdict(set)
+    eligible = []
+    for week, observation in observations.items():
+        key = 'transaction_identities' if observation.get('error') else 'games'
+        eligible.extend(observation.get(key, ()))
+        for claim in observation.get('contested_claims', ()):
+            id_weeks[claim['game_id']].add(week)
+            for ticker in transaction_map([claim]):
+                ticker_weeks[ticker].add(week)
+
+    # Keep all ordinary rows in the uniqueness check so removing one
+    # conflict cannot accidentally free another shared ticker.
+    if not id_weeks:
+        return eligible
+    result = []
+    for game in eligible:
+        own = {game['week']}
+        disputed = id_weeks[game['game_id']] - own or any(
+            ticker_weeks[ticker] - own for ticker in transaction_map([game]))
+        result.append(dict(game, disputed_identity=True) if disputed else game)
+    return result
+
+
+def transaction_map(games):
+    """Exact NFL moneyline identities. Never aliases for quotes or research."""
+    from collections import Counter
+    from zoneinfo import ZoneInfo
+    games = list(games)
+    counts = Counter(g['game_id'] for g in games)
+    matches = {}
+    ambiguous = set()
+    for g in games:
+        if not g.get('kickoff'):
+            continue
+        day = aware(g['kickoff']).astimezone(ZoneInfo('America/New_York'))
+        month = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split()[day.month-1]
+        stamp = f'{day.year%100:02d}{month}{day.day:02d}'
+        home, away = g['home'], g['away']
+        for yes, opponent in ((home, away), (away, home)):
+            canonical = f'KXNFLGAME-{stamp}{away}{home}-{yes}'
+            for ticker in {canonical, canonical.replace('JAX', 'JAC')}:
+                if ticker in matches or counts[g['game_id']] != 1 or g.get('disputed_identity'):
+                    ambiguous.add(ticker)
+                matches[ticker] = dict(game_id=g['game_id'], yes_team=yes, opponent=opponent)
+    return {k:v for k,v in matches.items() if k not in ambiguous}
+
+
+def parse_transactions(raw, at, games):
+    result = parse_current(raw, at, transaction_map(games))
+    result['schema'] = 'nfl-activity-settlements-v4'
+    return result
+
+
 def activity_map(raw,inputs,data):
     """Closed activity identity from exact ticker/date/team tuple, never quote eligibility."""
     from nfl_comparison_board import NY
