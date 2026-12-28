@@ -58,6 +58,18 @@ def split_opening(activity, ticker, matches, quantity, fee, price):
             and number(r['Fee_In_Dollars']) <= fee < number(r['Fee_In_Dollars']) + D('.01')]
 
 
+def _balanced_sale(row, lots):
+    """Both gross legs can remain on the zero-payout event after a verified sale."""
+    if not lots or any(lot['kind'] != 'sale' for lot in lots):
+        return False
+    yes = row.get('Yes_Contracts_Owned', '').strip()
+    no = row.get('No_Contracts_Owned', '').strip()
+    if not yes or not no or row.get('Result', '').lower() not in ('yes', 'no'):
+        return False
+    sold = sum((D(lot['quantity']) for lot in lots), D(0))
+    return number(yes) == number(no) == sold and number(row['Profit_In_Dollars']) == 0
+
+
 def reconcile(activity_raw, pnl_raw, at, *, ticker_prefix='KXNFLGAME-'):
     """Accept only complete, uniquely corroborated closed ticker histories.
 
@@ -146,7 +158,7 @@ def reconcile(activity_raw, pnl_raw, at, *, ticker_prefix='KXNFLGAME-'):
                     raise ValueError('Activity and P&L fees do not reconcile')
             # A losing leg pays zero regardless of size. Only lots still held
             # at settlement contribute to the optional side-specific balances.
-            if settlements:
+            if settlements and not _balanced_sale(settlements[0], lots):
                 for side in ('yes', 'no'):
                     reported = settlements[0].get(side.title() + '_Contracts_Owned', '').strip()
                     if reported:
@@ -235,10 +247,11 @@ def check_settlements(events, lots):
         previous = when, result
         if number(row['Profit_In_Dollars']) != proceeds or held[result] != proceeds:
             raise ValueError('Settlement proceeds disagree with saved closes')
-        for side in ('yes', 'no'):
-            reported = row.get(side.title() + '_Contracts_Owned', '').strip()
-            if reported and number(reported) != held[side]:
-                raise ValueError('Settlement quantity disagrees with saved closes')
+        if not _balanced_sale(row, lots):
+            for side in ('yes', 'no'):
+                reported = row.get(side.title() + '_Contracts_Owned', '').strip()
+                if reported and number(reported) != held[side]:
+                    raise ValueError('Settlement quantity disagrees with saved closes')
         if last_close > when or settlement_times - {second(row['Original_Date'])}:
             raise ValueError('Settlement time disagrees with saved closes')
 
