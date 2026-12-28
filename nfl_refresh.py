@@ -391,6 +391,10 @@ def handler(workflow,token,mlb_reports=None,mlb_update_config=None):
             if not self.trusted():return self.send(403,dict(error='Local access only'))
             path=urlsplit(self.path).path
             try:
+                if path=='/strategy/nfl':
+                    from nfl_strategy import render
+                    html = render(workflow.data, workflow.comparison_store)
+                    return self.send(200, html, 'text/html; charset=utf-8')
                 if path=='/wagers/nfl':
                     from nfl_wagers import render
                     query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)

@@ -104,14 +104,18 @@ def date(value):
 
 
 def navigation(sport, area):
+    nfl_target = {'performance': '/performance/nfl', 'wagers': '/wagers/nfl'}.get(area, '/')
+    if sport == 'nfl' and area == 'strategy':
+        nfl_target = '/strategy/nfl'
     bet = '/mlb' if sport == 'mlb' else '/'
     def link(url, label, active):
         return f'<a href="{url}"'+(' aria-current="page"' if active else '')+f'>{label}</a>'
     return ('<script src="/navigation-state.js"></script><nav class="product-nav" aria-label="Area">'+link(bet,'Bet Sheet',area=='bet')+
         link('/performance/'+sport,'Performance',area=='performance')+
-        (link('/wagers/nfl','My Wagers',area=='wagers') if sport=='nfl' else '')+'</nav>'+
+        (link('/wagers/nfl','My Wagers',area=='wagers')+
+         link('/strategy/nfl','Strategy Performance',area=='strategy') if sport=='nfl' else '')+'</nav>'+
         '<nav class="product-nav sports" aria-label="Sport">'+
-        link('/performance/nfl' if area=='performance' else '/wagers/nfl' if area=='wagers' else '/', 'NFL',sport=='nfl')+
+        link(nfl_target, 'NFL',sport=='nfl')+
         link('/performance/mlb' if area=='performance' else '/mlb','MLB',sport=='mlb')+'</nav>')
 
 
@@ -123,7 +127,7 @@ CSS += """.summary-heading{display:flex;align-items:center;justify-content:space
 
 
 def page(sport, body, area='performance'):
-    title = 'My Wagers' if area == 'wagers' else 'Performance'
+    title = {'wagers': 'My Wagers', 'strategy': 'Strategy Performance'}.get(area, 'Performance')
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         '<title>Pops’ Edge · '+sport.upper()+' '+title+'</title><style>'+BRAND_CSS+CSS+NAV_CSS+'</style></head><body><main>'
         '<header class="brand-header">'+BRAND_MARK+'<h1>Pops’ Edge</h1></header>'+navigation(sport,area)+body+'</main></body></html>').encode()
