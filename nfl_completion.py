@@ -1,5 +1,6 @@
 """Read-only official completion display v1; independent of research replay."""
 import json
+from datetime import timezone
 from pathlib import Path
 import nfl_schedule as schedule
 from nfl_performance_sources import weekly_games
@@ -55,40 +56,114 @@ def summaries(raw, season, week):
     return rows
 
 
-def latest(root, season, now):
+def _agreed_identities(receipts):
+    """Only matching schedule facts may survive a disputed sporting result."""
+    def keys(receipt):
+        for game in receipt['games']:
+            if game['kickoff']:
+                yield (game['game_id'], game['season'], game['week'], game['home'],
+                       game['away'], game['neutral'],
+                       schedule.aware(game['kickoff']).astimezone(timezone.utc))
+
+    common = set.intersection(*(set(keys(r)) for r in receipts))
+    return [dict(game_id=gid, season=season, week=week, home=home, away=away,
+                 neutral=neutral, kickoff=kickoff.isoformat())
+            for gid, season, week, home, away, neutral, kickoff in sorted(common)]
+
+
+def latest(root, season, now, *, additional_root=None):
     """Select newest observed weekly receipt, including failures; never backfill."""
     candidates = {}
     diagnostics = []
-    for path in sorted(Path(root).glob('schedules/*/receipt.json')):
+    unplaced = {}
+    # Compare all roots before resolving ties. The receipt is a weekly unit.
+    roots = {Path(root)}
+    if additional_root is not None:
+        roots.add(Path(additional_root))
+    for path in sorted(p for base in roots for p in base.glob('schedules/*/receipt.json')):
         try:
-            receipt = json.loads(path.read_text())
+            metadata = path.read_bytes()
+            receipt = json.loads(metadata)
             if receipt['season'] != season:
                 continue
-            at = schedule.aware(receipt['completed_at'])
+            try:
+                at = schedule.aware(receipt['completed_at'])
+            except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                if additional_root is None:
+                    raise
+                week = receipt['week']
+                schedule.scope(season, week)
+                unplaced.setdefault(week, []).append(dict(
+                    source=str(path.parent), observed_at=receipt.get('completed_at')))
+                continue
             if at > schedule.aware(now):
                 continue
             week = receipt['week']
             schedule.scope(season, week)
-            candidates.setdefault(week, []).append((at, path))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            candidates.setdefault(week, []).append((at, path, receipt['completed_at'], schedule.digest(metadata)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
             diagnostics.append(dict(completion='Unreadable official receipt: '+str(path)+': '+str(exc)))
     selected = {}
     for week, options in candidates.items():
-        newest = max(at for at, _ in options)
-        paths = [p for at, p in options if at == newest]
+        newest = max(item[0] for item in options)
+        tied = [(p, stamp, digest) for at, p, stamp, digest in options if at == newest]
+        origins = [dict(source=str(p.parent), observed_at=stamp) for p, stamp, _ in tied]
         decoded = []
-        try:
-            for path in paths:
-                receipt = schedule.replay(path.parent)
-                decoded.append(dict(games=receipt['rows'], outcomes=summaries((path.parent/'source.html').read_bytes(), season, week),
+        failures = []
+        for path, stamp, fingerprint in tied:
+            try:
+                raw = (path.parent/'source.html').read_bytes()
+                metadata = path.read_bytes()
+                if schedule.digest(metadata) != fingerprint:
+                    raise ValueError('Schedule changed during selection')
+                receipt = schedule.replay_bytes(
+                    metadata, raw,
+                    read_started=lambda: (path.parent/'started.json').read_bytes())
+                if (receipt['season'], receipt['week'], receipt['completed_at']) != (
+                        season, week, stamp):
+                    raise ValueError('Schedule changed during selection')
+                decoded.append(dict(games=receipt['rows'], outcomes=summaries(raw, season, week),
                                     observed_at=receipt['completed_at'], url=receipt['url'], source=str(path.parent),
                                     raw_sha256=receipt['raw_sha256'], schema=VERSION))
-            if any((x['games'], x['outcomes']) != (decoded[0]['games'], decoded[0]['outcomes']) for x in decoded[1:]):
-                raise ValueError('Conflicting official observations at the same time')
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
+                # Continue so every verified peer can veto a competing match.
+                failures.append(str(exc))
+        if failures:
+            reason = ' | '.join(sorted(set(failures)))
+        elif any((x['games'], x['outcomes']) != (decoded[0]['games'], decoded[0]['outcomes'])
+                 for x in decoded[1:]):
+            reason = 'Conflicting official observations at the same time'
+        elif additional_root is not None and len({x['raw_sha256'] for x in decoded}) > 1:
+            reason = 'Different schedule payloads with equivalent results require review'
+        else:
+            reason = None
+        if reason is None:
             selected[week] = decoded[0]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            selected[week] = dict(error=str(exc), observed_at=newest.isoformat(), source=str(paths[0].parent))
-    if diagnostics:
+        else:
+            selected[week] = dict(error=reason, observed_at=newest.isoformat(), source=origins[0]['source'])
+        if additional_root is not None:
+            selected[week]['origins'] = origins
+            if 'error' in selected[week]:
+                selected[week].pop('source', None)
+                # A verified claim can veto a conflicting match elsewhere, but
+                # cannot on its own supply a positive transaction identity.
+                selected[week]['contested_claims'] = [
+                    game for receipt in decoded for game in receipt['games']]
+                # Never recover identity from a partial replay or an older receipt.
+                if len(decoded) == len(tied) and len(decoded) > 1:
+                    selected[week]['transaction_identities'] = _agreed_identities(decoded)
+                diagnostics.append(dict(week=week, reason=selected[week]['error']))
+    for week, origins in unplaced.items():
+        reason = 'Invalid observation time prevents schedule selection'
+        # The unknown clock prevents selection, but cannot erase a verified
+        # competing claim. Carry only provenance and exclusions forward.
+        prior = selected.get(week, {})
+        selected[week] = dict(
+            error=reason,
+            origins=prior.get('origins', []) + origins,
+            contested_claims=prior.get('contested_claims', prior.get('games', [])))
+        diagnostics.append(dict(week=week, reason=reason))
+    if any('completion' in item for item in diagnostics):
         # An unreadable receipt cannot safely be placed before another observation.
         for week in candidates:
             selected[week] = dict(error='Official receipt could not be verified; see calculation notes')
@@ -101,7 +176,8 @@ def apply(games, observations, now):
         observation = observations.get(game['week'])
         if not observation:
             continue
-        info = {k: v for k, v in observation.items() if k not in ('games', 'outcomes')}
+        info = {k: v for k, v in observation.items() if k not in (
+            'games', 'outcomes', 'contested_claims', 'transaction_identities')}
         game['official_result'] = info
         if observation.get('error'):
             info.update(state='unresolved', issues=[observation['error']])
