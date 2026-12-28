@@ -31,8 +31,8 @@ python3 -IB tools/github_access_check.py fresh failure local
 
 - Start in the failing session. Replace `local` with `ssh`, `cloud` or `unknown`
   as appropriate. Mode is a supplied label.
-- Compare with ordinary Terminal on the Mini and a **new** ChatGPT session
-  verified to execute directly on the same Mini. Aim for two minutes between
+- Compare with ordinary Terminal and a **new** ChatGPT session verified to
+  execute directly on the same host as the failure. Aim for two minutes between
   samples. Record time gaps. Reopening the same chat is not an independent check.
 - If a context, tool or network request is unavailable, record why and continue
   with permitted checks. If GitHub itself blocks access to these instructions,
@@ -74,3 +74,31 @@ history. Mark unknown causes explicitly. For an unexplained recurrence,
 prepare a redacted OpenAI Support summary with the timeline, context matrix,
 exact errors, intervening events and remaining questions. Obtain authorization
 before sending it.
+
+## 4. Distinguish Air publication from Mini access
+
+For the [Air and Mini workflow](CODEX_WORKFLOW.md#air-and-mini-workflow),
+identify which operation failed. Fetching the Mini branch from the Air uses
+SSH access to the Mini checkout. On the publishing host, check Git push
+access separately from the GitHub API account used to create or merge PRs.
+Use the Air by default. Publish directly from the verified Mini only for a
+[permitted fallback](../AGENTS.md#air-and-mini-responsibilities).
+An Air-only instruction rules out fallback. Keep diagnosis read-only.
+
+- Compare the original failure with Terminal and a fresh session on the
+  **same execution host** first. For a Mini SSH failure, also compare direct
+  Mini execution under the same user. Use `other` for additional samples,
+  for example `python3 -IB tools/github_access_check.py other failure ssh`
+  inside a verified SSH session. Record timestamps and unavailable contexts.
+- Compare CLI version and executable selection, account, and presence only of
+  `GH_TOKEN` and `GITHUB_TOKEN`. If available, compare the default Keychain's
+  lock status using a read-only status query. Never retrieve secret values,
+  unlock a Keychain, forward an agent or copy a token for this comparison.
+- If DNS and HTTPS succeed in both sessions but authentication succeeds only
+  directly, a locked SSH Keychain is a possible explanation. A 401 alone does
+  not establish token expiration. A successful public repository read does
+  not prove authenticated access. Keep network and credential findings separate.
+- A Mini SSH authentication error need not block an authorized Air push when
+  the exact candidate has been verified. Before switching publishers, check
+  for a completed write or a changed head and follow the root fallback rules.
+  Report the route used and any unresolved failure in the original session.
