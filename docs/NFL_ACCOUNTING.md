@@ -149,3 +149,18 @@ is informational. Settlement evidence without corresponding realized P&L,
 ambiguity, and actual discrepancies remain visible. No holdings or realized
 profit are inferred from a score or a settlement notification. Accounting
 import does not fetch prices, schedules or combo metadata.
+
+### Overlapping exports
+
+For ledger comparisons only, group complete JAC and JAX spellings of the
+same moneyline before checking lot overlap. Keep the original source spelling,
+YES team, account, side and execution times. Conflicting market IDs or
+unidentified trades across spellings require review. Distinct purchases
+remain separate.
+
+Compare settlement observations across saved exports even when the paired
+realized window no longer contains the market. Check result, instant, gross
+payout and any reported side quantities against the deduplicated closed lots.
+A missing optional quantity is unknown. An explicit zero is evidence.
+A fully sold position may have a later zero settlement. Conflicting evidence
+withholds the disputed market regardless of import order.

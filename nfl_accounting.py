@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import re
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
@@ -195,15 +196,65 @@ def save(root, activity, pnl, at):
     return dict(positions=sum(len(r['lots']) for r in accepted), issues=issues)
 
 
+def ledger_key(ticker):
+    """Only complete Jacksonville spellings on NFL moneylines share a ledger key."""
+    if 'JAC' not in ticker:
+        return ticker
+    match = re.fullmatch(r'(KXNFLGAME-[0-9]{2}[A-Z]{3}[0-9]{2})(JAC[A-Z]{2,3}|[A-Z]{2,3}JAC)-([A-Z]{2,3})', ticker)
+    if not match:
+        return ticker
+    prefix, teams, yes = match.groups()
+    away, home = (teams[:3], teams[3:]) if teams.startswith('JAC') else (teams[:-3], teams[-3:])
+    from nfl_schedule import NAMES
+    other = home if away == 'JAC' else away
+    if other not in NAMES or other == 'JAX' or yes not in (away, home):
+        return ticker
+    return prefix + teams.replace('JAC', 'JAX') + '-' + ('JAX' if yes == 'JAC' else yes)
+
+
+def check_settlements(events, lots):
+    """Check every observed event against the union, even outside the P&L window."""
+    held = Counter()
+    proceeds = D(0)
+    for lot in lots:
+        if lot['kind'] == 'settlement':
+            held[lot['side']] += D(lot['quantity'])
+            proceeds += D(lot['proceeds'])
+    if not events:
+        return
+    last_close = max(aware(lot['closed']) for lot in lots)
+    settlement_times = {lot['closed'] for lot in lots if lot['kind'] == 'settlement'}
+    previous = None
+    for row, imported_at in events:
+        when = aware(row['Original_Date'])
+        result = row['Result'].lower()
+        if when > imported_at or result not in ('yes', 'no'):
+            raise ValueError('Invalid settlement time or result')
+        if previous and previous != (when, result):
+            raise ValueError('Conflicting settlement times or results')
+        previous = when, result
+        if number(row['Profit_In_Dollars']) != proceeds or held[result] != proceeds:
+            raise ValueError('Settlement proceeds disagree with saved closes')
+        for side in ('yes', 'no'):
+            reported = row.get(side.title() + '_Contracts_Owned', '').strip()
+            if reported and number(reported) != held[side]:
+                raise ValueError('Settlement quantity disagrees with saved closes')
+        if last_close > when or settlement_times - {second(row['Original_Date'])}:
+            raise ValueError('Settlement time disagrees with saved closes')
+
+
 def load(root, games, now, *, coverage=None):
     """Union closed lots across windows; conflicting observations never win by order."""
     variants = defaultdict(dict)
     capacities = defaultdict(lambda: D(0))
     issues, pending = [], {}
-    settled = set()
     pairs = set()
     verified_settlements = {}
     missing_closes = []
+    events = defaultdict(list)
+    market_ids = defaultdict(set)
+    aliases = defaultdict(set)
+    unidentified = set()
     for path in sorted((Path(root)/'accounting').glob('*/complete.json')):
         try:
             receipt = json.loads(path.read_text())
@@ -222,20 +273,34 @@ def load(root, games, now, *, coverage=None):
             trades, pnl = defaultdict(list), defaultdict(list)
             orders = defaultdict(list)
             fills = defaultdict(Counter)
-            trade_fields = sorted(REQUIRED | {'Market_Id'})
+            trade_fields = sorted((REQUIRED - {'Market_Ticker'}) | {'Market_Id'})
+            observed = aware(receipt['imported_at'])
             settlements = set()
             for row in rows(a, REQUIRED):
                 ticker = row['Market_Ticker']
+                if not ticker.startswith('KXNFLGAME-'):
+                    continue
+                if row['type'] == 'Order':
+                    key = ticker, row['Original_Date'], row.get('Market_Id')
+                    orders[key].append(tuple(row.get(k, '') for k in ('Status', 'Filled', 'Remaining')))
+                if row['type'] not in ('Settlement', 'Trade'):
+                    continue
+                market = ledger_key(ticker)
+                aliases[market].add(ticker)
+                if row.get('Market_Id', '').strip():
+                    market_ids[market].add(row['Market_Id'])
+                elif row['type'] == 'Trade':
+                    unidentified.add(market)
                 if row['type'] == 'Settlement':
-                    settlements.add(ticker)
+                    if market in settlements:
+                        pending[market] = dict(ticker=ticker, reason='Duplicate settlement records')
+                    settlements.add(market)
+                    events[market].append((row, observed))
                 elif row['type'] == 'Trade':
                     trades[ticker].append(tuple(row.get(k, '') for k in trade_fields))
                     fills[ticker][row['Original_Date'], row.get('Market_Id'), row['Direction'].lower()] += 1
-                elif row['type'] == 'Order':
-                    key = ticker, row['Original_Date'], row.get('Market_Id')
-                    orders[key].append(tuple(row.get(k, '') for k in ('Status', 'Filled', 'Remaining')))
             for row in rows(p, PNL_FIELDS):
-                pnl[row['market_ticker']].append(tuple(row[k] for k in sorted(PNL_FIELDS)))
+                pnl[row['market_ticker']].append(tuple(row[k] for k in sorted(PNL_FIELDS - {'market_ticker'})))
 
             def signature_for(ticker):
                 # Bind only the orders used to corroborate split executions.
@@ -244,29 +309,28 @@ def load(root, games, now, *, coverage=None):
                     (stamp, market or '', direction, tuple(sorted(orders[ticker, stamp, market])))
                     for (stamp, market, direction), count in fills[ticker].items()
                     if count > 1))
-                return ticker, tuple(sorted(trades[ticker])), tuple(sorted(pnl[ticker])), split_orders
+                return ledger_key(ticker), tuple(sorted(trades[ticker])), tuple(sorted(pnl[ticker])), split_orders
 
-            settled.update(settlements)
             pairs.add((receipt['activity_sha256'], receipt['pnl_sha256']))
-            observed = aware(receipt['imported_at'])
             for warning in warnings:
-                ticker = warning['ticker']
+                ticker = ledger_key(warning['ticker'])
                 if (warning['reason'] == 'Missing or ambiguous closing execution'
                         and ticker not in settlements):
-                    missing_closes.append((signature_for(ticker), observed, warning))
+                    missing_closes.append((signature_for(warning['ticker']), observed, warning))
                     continue
-                old = pending.get(warning['ticker'])
+                old = pending.get(ticker)
                 if old is None or old['reason'].startswith('No closed position'):
-                    pending[warning['ticker']] = warning
+                    pending[ticker] = warning
             for record in records:
                 ticker = record['ticker']
                 if any(lot['kind'] == 'settlement' for lot in record['lots']):
                     key = signature_for(ticker)
                     verified_settlements[key] = min(observed, verified_settlements.get(key, observed))
+                market = ledger_key(ticker)
                 grouped = defaultdict(list)
                 openings = defaultdict(lambda: D(0))
                 for lot in record['lots']:
-                    key = (record['account'], ticker, lot['side'], lot['opened'], lot['closed'])
+                    key = (record['account'], market, lot['side'], lot['opened'], lot['closed'])
                     grouped[key].append({k:v for k,v in lot.items() if k != 'row'})
                     openings[key[:4]] += D(lot['quantity'])
                 for key, quantity in openings.items():
@@ -282,13 +346,26 @@ def load(root, games, now, *, coverage=None):
     # can explain a missing close. Never reconstruct or replace a source row.
     for signature, observed, warning in missing_closes:
         if verified_settlements.get(signature, observed) >= observed:
-            pending[warning['ticker']] = warning
+            pending[signature[0]] = warning
     conflicts = {key[1] for key, values in variants.items() if len(values) != 1}
     allocated = defaultdict(lambda: D(0))
     for key, values in variants.items():
         if len(values) == 1:
             allocated[key[:4]] += sum((D(l['quantity']) for l in next(iter(values.values()))['lots']), D(0))
     conflicts.update(key[1] for key, q in allocated.items() if q > capacities[key])
+    # Compare settlement-only exports after deduplication. A prior sale on
+    # the same ticker is insufficient evidence that a later payout is covered.
+    histories = defaultdict(list)
+    for key, values in variants.items():
+        if key[1] not in conflicts:
+            histories[key[1]].extend(next(iter(values.values()))['lots'])
+    for market, lots in histories.items():
+        try:
+            if len(market_ids[market]) > 1 or (len(aliases[market]) > 1 and market in unidentified):
+                raise ValueError('Conflicting or unverified market identity across exports')
+            check_settlements(events.get(market), lots)
+        except (ValueError, ArithmeticError, KeyError) as exc:
+            pending[market] = dict(ticker=market, reason='Accounting needs review: ' + str(exc))
     # A discrepant observation must not silently expose an older accepted amount.
     conflicts.update(t for t,w in pending.items() if not w['reason'].startswith('No closed position'))
     if len({key[0] for key in variants}) > 1:
@@ -318,9 +395,10 @@ def load(root, games, now, *, coverage=None):
             issues.append(warning)
         else:
             issues.append(dict(ticker=ticker, reason='Conflicting overlapping P&L lots; accounting needs review'))
-    known = {r['ticker'] for r in result}
+    known = {ledger_key(r['ticker']) for r in result}
     issues.extend(w for ticker,w in pending.items() if ticker not in known and ticker not in conflicts)
     if coverage is not None:
+        settled = {raw for market, names in aliases.items() if events.get(market) for raw in names}
         coverage.update(pairs=pairs, settled=settled)
     return result, issues
 
@@ -345,7 +423,7 @@ def latest_activity(root, now):
 
 
 def purchase_key(row):
-    return row['ticker'], row['side'], row['opened']
+    return ledger_key(row['ticker']), row['side'], row['opened']
 
 
 def summarize(rows):

@@ -164,3 +164,119 @@ class AccountingBoundaries(unittest.TestCase):
         rows, _ = activity(split)
         self.assertEqual(self.ingest(rows[2:], [])['state'], 'complete')
         self.assertEqual(len(self.view()['accounting_notes']), 1)
+
+    def rolling(self, first, last, away='SF'):
+        with TemporaryDirectory() as tmp:
+            self.workflow = Workflow(tmp)
+            self.root = self.workflow.data
+            self.ingest(*first)
+            status = self.ingest(*last, LATER)
+
+            def hashes():
+                return {p: sha256(p.read_bytes()).digest() for p in self.root.rglob('*') if p.is_file()}
+
+            before = hashes()
+            candidate = dict(season=2026, updated_at=AT, rows=[dict(
+                week=1, home='LAR', away=away, neutral=False, home_win='58%', away_win='42%')])
+            obs = dict(games=[dict(OFFICIAL, away=away)], outcomes={'g': dict(state='scheduled')})
+            with patch.object(season.completion, 'latest', return_value=({1: obs}, [])):
+                view = season.assemble(self.root, [], candidate, now=END)
+            html = season.render(view)
+            self.assertEqual(before, hashes())
+            return status, view, html
+
+    @staticmethod
+    def jacksonville(code, market='same', yes='LAR'):
+        rows, pnl = activity(split)
+        ticker = f'KXNFLGAME-26SEP10{code}LAR-{yes}'
+        for r in rows:
+            r.update(Market_Ticker=ticker, Market_Id=market)
+        for r in pnl:
+            r['market_ticker'] = ticker
+        return rows, pnl
+
+    def test_alias_overlap_both_orders(self):
+        for first in ('JAC', 'JAX'):
+            for last in ('JAC', 'JAX'):
+                with self.subTest(first=first, last=last):
+                    a, p = self.jacksonville(last)
+                    status, view, html = self.rolling(self.jacksonville(first), (a, p[::-1]), 'JAX')
+                    self.assertEqual(status['state'], 'complete')
+                    self.assertIn('3 closed NFL lots', status['message'])
+                    self.assertFalse(view['diagnostics'])
+                    self.assertEqual(len(view['accounting']), 3)
+                    self.assertEqual(sum(Decimal(l['profit']) for l in view['accounting']), Decimal('-4.9950'))
+                    self.assertIn('across 1 purchases', html)
+                    self.assertNotIn('Profit -$9.99', html)
+
+    def test_alias_conflict_and_distinct_yes_market(self):
+        for market in ('different', ''):
+            with self.subTest(market=market):
+                self.assert_disputed(self.jacksonville('JAC'), self.jacksonville('JAX', market), 'JAX')
+        status, view, html = self.rolling(self.jacksonville('JAC'),
+                                          self.jacksonville('JAX', 'other', 'JAX'), 'JAX')
+        self.assertEqual(status['state'], 'complete')
+        self.assertEqual(len(view['accounting']), 6)
+        self.assertIn('across 2 purchases', html)
+        self.assertFalse(view['diagnostics'])
+
+    def assert_disputed(self, first, last, away='SF'):
+        status, view, html = self.rolling(first, last, away)
+        self.assertEqual(status['state'], 'attention')
+        self.assertFalse(view['accounting'])
+        self.assertTrue(view['diagnostics'])
+        self.assertIn('Some saved history, accounting', html)
+        self.assertNotIn('Profit -$5.00', html)
+
+    def test_conflicting_settlement_without_realized_window(self):
+        rows, pnl = activity(split)
+        for change in (dict(Result='no', Profit_In_Dollars='14.90'), dict(No_Contracts_Owned='1.00'),
+                       dict(No_Contracts_Owned='0'), dict(Yes_Contracts_Owned='1'),
+                       dict(Original_Date='2026-09-11T03:31:54Z'), dict(Profit_In_Dollars='1'),
+                       dict(Market_Id='different')):
+            revised = dict(rows[1], **change)
+            other = ([rows[0], revised, *rows[2:]] if 'Result' in change else [revised], [])
+            for first, last in (((rows, pnl), other), (other, (rows, pnl))):
+                with self.subTest(change=change, original_first=bool(first[1])):
+                    self.assert_disputed(first, last)
+
+    def test_equivalent_settlement_without_realized_window(self):
+        for factory, index in ((split, 1), (fixtures, 2)):
+            rows, pnl = activity(factory)
+            event = dict(rows[index], Yes_Contracts_Owned='', Profit_In_Dollars='0.00')
+            event.pop('No_Contracts_Owned')
+            for first, last in (((rows, pnl), ([event], [])), (([event], []), (rows, pnl))):
+                status, view, html = self.rolling(first, last)
+                self.assertEqual(status['state'], 'complete')
+                self.assertEqual(len(view['accounting']), len(pnl))
+                self.assertFalse(view['diagnostics'])
+                self.assertIn('across 1 purchases', html)
+
+    def test_distinct_same_market_sales_survive_alias_grouping(self):
+        def sale(code, minute):
+            rows, pnl = activity()
+            ticker = TICKER.replace('SF', code)
+            for r in rows:
+                r.update(Market_Ticker=ticker, Market_Id='same')
+            rows[0]['Original_Date'] = f'2026-09-09T21:{minute}:18.408Z'
+            rows[1]['Original_Date'] = f'2026-09-11T02:{minute}:08.229Z'
+            pnl[0].update(market_ticker=ticker, open_timestamp=rows[0]['Original_Date'],
+                          close_timestamp=rows[1]['Original_Date'])
+            return rows, pnl
+
+        status, view, html = self.rolling(sale('JAC', 40), sale('JAX', 45), 'JAX')
+        self.assertEqual(status['state'], 'complete')
+        self.assertEqual(len(view['accounting']), 2)
+        self.assertFalse(view['diagnostics'])
+        self.assertIn('across 2 purchases', html)
+        self.assertIn('Profit +$30.90', html)
+        self.assert_disputed(sale('JAC', 40), ([dict(sale('JAX', 40)[0][2],
+                             Profit_In_Dollars='1', No_Contracts_Owned='1')], []), 'JAX')
+
+    def test_only_complete_jacksonville_spellings_share_a_key(self):
+        prefix = 'KXNFLGAME-26SEP10'
+        for raw, expected in [('JACNE-JAC', 'JAXNE-JAX'), ('NEJAC-NE', 'NEJAX-NE'),
+                              ('JACNE-JAX', 'JACNE-JAX'), ('NEJAC-SF', 'NEJAC-SF'),
+                              ('JACXX-XX', 'JACXX-XX')]:
+            self.assertEqual(ledger.ledger_key(prefix + raw), prefix + expected)
+        self.assertEqual(ledger.ledger_key('OTHER-26SEP10JACLAR-LAR'), 'OTHER-26SEP10JACLAR-LAR')
