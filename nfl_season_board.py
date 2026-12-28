@@ -12,17 +12,26 @@ from nfl_historical_comparisons import attach_history
 import nfl_completion as completion
 
 
-def separate_accounting_notes(result, accounting_issues):
+def separate_accounting_notes(result, accounting_issues, settled=()):
     """Keep clean trade-only missing-closure notices out of warning presentation."""
     activity=result.get('activity') or {}
     trade_only={t['ticker'] for t in activity.get('trades', [])}
     blocked={t['ticker'] for t in activity.get('trades', []) if t['needs_review'] or t['settlement_seen']}
+    blocked.update(settled)
     blocked.update(d.get('ticker') for d in activity.get('diagnostics', []))
     blocked.update(e['ticker'] for e in activity.get('settlement_events', []))
     notice='No closed position in selected P&L window; open balance unconfirmed'
     blocked.update(d.get('ticker') for d in result['diagnostics'] if d.get('reason')!=notice)
     result['accounting_notes']=[d for d in accounting_issues if d.get('reason')==notice and d.get('ticker') in trade_only-blocked]
     result['diagnostics']=[d for d in result['diagnostics'] if d not in result['accounting_notes']]
+
+
+def _same_transaction_game(game, official):
+    fields = ('season', 'week', 'away', 'home', 'neutral')
+    if any(game.get(k) != official[k] for k in fields if k in official):
+        return False
+    return bool(game.get('kickoff') and official.get('kickoff') and
+                board.kalshi.aware(game['kickoff']) == board.kalshi.aware(official['kickoff']))
 
 
 def _withdraw_kickoff(observed, saved, issues, week):
@@ -153,17 +162,31 @@ def assemble(data_root,folders,candidate=None,now=None,additional_schedule_root=
             g['source_note']=g['source_note'].replace('Workbook updated ', 'File creation time — publication-time proxy ')
         games.append(g)
     completion.apply(games,observations,now)
+    # A saved comparison can reuse an official ID for a different matchup.
+    # Compare identities independently of score authority, including disputed finals.
+    identities = {g['game_id']: g for g in schedule}
+    for game in games:
+        official = identities.get(game['game_id'])
+        if official and not _same_transaction_game(game, official):
+            game['transaction_mismatch'] = True
     history_issues=attach_history(root,games,list(zip(folders,snapshots)),now)
     result=dict(schema='nfl-season-view-v1',season=season,week='All',generated_at=now,games=games,guards=board.GUARDS,scheduled_games=len(games),ranked_games=sum(any(r['usable'] for o in g['outcomes'] for r in o['routes']) for g in games),diagnostics=history_issues+completion_issues,forecast_updated_at=candidate['updated_at'],forecast_verified_at=None,schedule_received_at=None,capture_started_at=now,capture_completed_at=now)
     if candidate.get('file_time'):result['forecast_time_basis']=candidate['file_time']['rule']
     if activity:result['activity']=activity
     from nfl_accounting import load
-    result['accounting'], accounting_issues = load(root, schedule, now)
+    coverage = {}
+    result['accounting'], accounting_issues = load(root, schedule, now, coverage=coverage)
     result['accounting_enabled'] = (root/'accounting').exists()
-    result['diagnostics'].extend(accounting_issues)
+    # Keep the original ledger reasons intact while explaining the saved
+    # settlement evidence even when it has left the latest activity window.
+    settled = coverage.get('settled', set())
+    result['diagnostics'].extend(
+        dict(issue, evidence='Settlement recorded without a reconciled close')
+        if issue.get('ticker') in settled and issue['reason'].startswith('No closed position')
+        else issue for issue in accounting_issues)
     # Only clean, matched trade-only records qualify for an informational notice.
     # Missing closures, duplicate activity and other discrepancies stay warnings.
-    separate_accounting_notes(result, accounting_issues)
+    separate_accounting_notes(result, accounting_issues, settled)
     return result
 
 
@@ -186,7 +209,8 @@ def contract_result(game, side, yes_team):
 
 def _unattached_transactions(data):
     displayed = {(game['game_id'], outcome['team'])
-                 for game in data['games'] for outcome in game['outcomes']}
+                 for game in data['games'] if not game.get('transaction_mismatch')
+                 for outcome in game['outcomes']}
     def missing(row):
         return (row['game_id'], row['team']) not in displayed
 
@@ -195,7 +219,7 @@ def _unattached_transactions(data):
     if not lots and not trades:
         return ''
     parts = ['<section class="panel"><h2>Verified transactions without a matching season row</h2>',
-             '<p>The verified game is missing from this view or its ID differs from the saved comparison. '
+             '<p>The verified game is missing from this view or its identity differs from the saved comparison. '
              'Closed lots already count in season accounting. Trade records are shown separately.</p>']
     if lots:
         parts.append('<h3>Reconciled closed lots</h3><ul>')
@@ -313,8 +337,8 @@ def render(data):
     a=html.index('function age(){');b=html.index('</script>',a)
     html=html[:a]+html[b:]
     html=html.replace("let n=0;groups.forEach", "const week=document.getElementById('seasonWeek').value,team=document.getElementById('seasonTeam').value,omitCompleted=document.getElementById('omitCompleted').checked;let n=0;groups.forEach")
-    html=html.replace("g.hidden=!g.dataset.search.includes(term)","g.hidden=(document.getElementById('freshOnly')?.checked&&g.dataset.gap==='')||(week!==''&&g.dataset.week!==week)||(team!==''&&!g.dataset.search.split(' ').includes(team))||(omitCompleted&&g.dataset.completed==='true')||!g.dataset.search.includes(term)")
-    html=html.replace("document.getElementById('count').textContent=n+' outcomes shown';", "const visible=groups.filter(g=>!g.hidden),gaps=visible.filter(g=>g.dataset.gap!=='').map(g=>Number(g.dataset.gap)),recent=visible.filter(g=>g.dataset.freshness==='Recent'),stale=visible.filter(g=>g.dataset.freshness==='Stale'),archived=visible.filter(g=>g.dataset.archived==='true');document.getElementById('count').textContent=new Set(visible.map(g=>g.dataset.game)).size+' games · '+n+' outcomes shown · '+gaps.length+' current comparable outcomes · '+recent.length+' recent · '+stale.length+' stale · '+archived.length+' archived comparisons';")
+    html=html.replace("g.hidden=!g.dataset.search.includes(term)","g.hidden=(week!==''&&g.dataset.week!==week)||(team!==''&&!g.dataset.search.split(' ').includes(team))||(omitCompleted&&g.dataset.completed==='true')||!g.dataset.search.includes(term)")
+    html=html.replace("document.getElementById('count').textContent=n+' outcomes shown';", "const visible=groups.filter(g=>!g.hidden),gaps=visible.filter(g=>g.dataset.gap!=='').map(g=>Number(g.dataset.gap)),archived=visible.filter(g=>g.dataset.archived==='true');document.getElementById('count').textContent=new Set(visible.map(g=>g.dataset.game)).size+' games · '+n+' outcomes shown · '+gaps.length+' current comparable outcomes · '+archived.length+' archived comparisons';")
     extra="document.querySelectorAll('#seasonWeek,#seasonTeam,#omitCompleted').forEach(e=>e.addEventListener('change',filter));"
     html=html.replace('</script>',extra+'</script>')
     html=html.replace('<div class="scroll">', '<p class="comparison-note">Difference filters use the displayed saved values. Archived prices are historical, not current quotes. Filtering does not refresh prices.</p><div class="scroll">',1)

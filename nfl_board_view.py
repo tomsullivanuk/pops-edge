@@ -63,9 +63,10 @@ def render(data):
     for item in rows:
         g,o,r,gap=(item[k] for k in ('game','outcome','route','gap'))
         value=o['payout'];kick=g['kickoff'];details=[]
-        wagers=[t for t in recorded if t['game_id']==g['game_id'] and t['team']==o['team']]
-        settlements=[t for t in (activity or {}).get('settlements',[]) if t['game_id']==g['game_id'] and t['team']==o['team']]
-        closed=any(e['game_id']==g['game_id'] for e in (activity or {}).get('settlement_events',[]))
+        attach = not g.get('transaction_mismatch')
+        wagers=[t for t in recorded if attach and t['game_id']==g['game_id'] and t['team']==o['team']]
+        settlements=[t for t in (activity or {}).get('settlements',[]) if attach and t['game_id']==g['game_id'] and t['team']==o['team']]
+        closed=attach and any(e['game_id']==g['game_id'] for e in (activity or {}).get('settlement_events',[]))
         unresolved_close=closed and not settlements
         paid=sum((Decimal(t['payout']) for t in settlements),Decimal(0)) if settlements and not any(t['needs_review'] for t in settlements) else None
         settled_label='Settled · '+('/'.join(sorted({t['result'] for t in settlements}))) if settlements else 'Recorded'
@@ -94,7 +95,7 @@ def render(data):
         when=minute_time(kick)
         date_label=when.strftime('%m/%d') if when else 'TBD';time_label=when.strftime('%I:%M %p %Z').lstrip('0') if when else ''
         after=Decimal(value['central'])-Decimal(r['cost']['total']) if r else None
-        cash = [l for l in data.get('accounting', []) if l['game_id']==g['game_id'] and l['team']==o['team']]
+        cash = [l for l in data.get('accounting', []) if attach and l['game_id']==g['game_id'] and l['team']==o['team']]
         cash_details = ''
         payout_cell = (dollars(paid)+'<small>Actual payout</small>' if paid is not None else dollars(summary['expected'])+'<small>'+dollars(summary['win'])+' if win · expected above</small>' if summary else '—')
         payout_sort = paid if paid is not None else summary['expected'] if summary else ''

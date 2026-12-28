@@ -2,7 +2,7 @@
 import csv
 import io
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
 from datetime import timezone
@@ -143,6 +143,16 @@ def reconcile(activity_raw, pnl_raw, at, *, ticker_prefix='KXNFLGAME-'):
                 fee = number(t['Fee_In_Dollars'])
                 if not fee <= used[i]['fees'] < fee + D('.01'):
                     raise ValueError('Activity and P&L fees do not reconcile')
+            # A losing leg pays zero regardless of size. Only lots still held
+            # at settlement contribute to the optional side-specific balances.
+            if settlements:
+                for side in ('yes', 'no'):
+                    reported = settlements[0].get(side.title() + '_Contracts_Owned', '').strip()
+                    if reported:
+                        held = sum((D(lot['quantity']) for lot in lots
+                                    if lot['kind'] == 'settlement' and lot['side'] == side), D(0))
+                        if number(reported) != held:
+                            raise ValueError(f'Settlement {side.upper()} quantity differs from reconciled positions')
             settlement_proceeds = sum((D(l['proceeds']) for l in lots if l['kind'] == 'settlement'), D(0))
             if settlements and number(settlements[0]['Profit_In_Dollars']) != settlement_proceeds:
                 raise ValueError('Settlement amount differs from reconciled positions')
@@ -151,9 +161,24 @@ def reconcile(activity_raw, pnl_raw, at, *, ticker_prefix='KXNFLGAME-'):
             accepted.append(dict(ticker=ticker, account=next(iter(accounts)), lots=lots))
         except (ValueError, ArithmeticError, KeyError) as exc:
             issues.append(dict(ticker=ticker, reason=str(exc)))
-    activity_tickers = {r['Market_Ticker'] for r in activity if r['Market_Ticker'].startswith(ticker_prefix) and r['type'] in ('Trade', 'Settlement')}
-    for ticker in sorted(activity_tickers - groups.keys()):
-        issues.append(dict(ticker=ticker, reason='No closed position in selected P&L window; open balance unconfirmed'))
+    # Tickers outside the realized window skip the execution checks above.
+    # Check exact duplicate trades before classifying a clean trade-only notice.
+    unpaired = defaultdict(set)
+    duplicates = set()
+    for row in activity:
+        ticker = row['Market_Ticker']
+        if ticker in groups or not ticker.startswith(ticker_prefix) or row['type'] not in ('Trade', 'Settlement'):
+            continue
+        seen = unpaired[ticker]
+        if row['type'] == 'Trade':
+            signature = tuple(row.items())
+            if signature in seen:
+                duplicates.add(ticker)
+            seen.add(signature)
+    for ticker in sorted(unpaired):
+        reason = ('Duplicate activity trades' if ticker in duplicates else
+                  'No closed position in selected P&L window; open balance unconfirmed')
+        issues.append(dict(ticker=ticker, reason=reason))
     return accepted, issues
 
 
@@ -195,18 +220,31 @@ def load(root, games, now, *, coverage=None):
             # Compare complete multisets, including multiplicity and account.
             from nfl_activity import REQUIRED
             trades, pnl = defaultdict(list), defaultdict(list)
+            orders = defaultdict(list)
+            fills = defaultdict(Counter)
+            trade_fields = sorted(REQUIRED | {'Market_Id'})
             settlements = set()
             for row in rows(a, REQUIRED):
                 ticker = row['Market_Ticker']
                 if row['type'] == 'Settlement':
                     settlements.add(ticker)
                 elif row['type'] == 'Trade':
-                    trades[ticker].append(tuple(row[k] for k in sorted(REQUIRED)))
+                    trades[ticker].append(tuple(row.get(k, '') for k in trade_fields))
+                    fills[ticker][row['Original_Date'], row.get('Market_Id'), row['Direction'].lower()] += 1
+                elif row['type'] == 'Order':
+                    key = ticker, row['Original_Date'], row.get('Market_Id')
+                    orders[key].append(tuple(row.get(k, '') for k in ('Status', 'Filled', 'Remaining')))
             for row in rows(p, PNL_FIELDS):
                 pnl[row['market_ticker']].append(tuple(row[k] for k in sorted(PNL_FIELDS)))
 
             def signature_for(ticker):
-                return ticker, tuple(sorted(trades[ticker])), tuple(sorted(pnl[ticker]))
+                # Bind only the orders used to corroborate split executions.
+                # Other orders may age out independently of these trades.
+                split_orders = tuple(sorted(
+                    (stamp, market or '', direction, tuple(sorted(orders[ticker, stamp, market])))
+                    for (stamp, market, direction), count in fills[ticker].items()
+                    if count > 1))
+                return ticker, tuple(sorted(trades[ticker])), tuple(sorted(pnl[ticker])), split_orders
 
             settled.update(settlements)
             pairs.add((receipt['activity_sha256'], receipt['pnl_sha256']))
@@ -275,7 +313,11 @@ def load(root, games, now, *, coverage=None):
                                team=yes if lot['side']=='yes' else match['opponent'],
                                source=record['source'], imported_at=record['imported_at']))
     for ticker in sorted(conflicts):
-        issues.append(dict(ticker=ticker, reason='Conflicting overlapping P&L lots; accounting needs review'))
+        warning = pending.get(ticker)
+        if warning and not warning['reason'].startswith('No closed position'):
+            issues.append(warning)
+        else:
+            issues.append(dict(ticker=ticker, reason='Conflicting overlapping P&L lots; accounting needs review'))
     known = {r['ticker'] for r in result}
     issues.extend(w for ticker,w in pending.items() if ticker not in known and ticker not in conflicts)
     if coverage is not None:

@@ -264,9 +264,11 @@ class Workflow:
             coverage = {}
             lots, issues = load(self.data, None, at, coverage=coverage)
             review = review_items(issues, coverage)
+            duplicates = any(i['reason'] == 'Duplicate activity trades' for i in review)
             self.status = dict(state='attention' if review else 'complete', updated=True,
                 message=f"Accounting imported. {len(lots)} closed NFL lots across saved exports. " +
                 (f"{len(review)} accounting issues need review. " if review else '') +
+                ("Duplicate trades detected. " if duplicates else '') +
                 (f"{len(issues)-len(review)} markets have trades without confirmed closes. " if len(issues)>len(review) else '') +
                 'See the season table for game matching and coverage. Prices were not refreshed.')
             return self.status
