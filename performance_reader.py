@@ -108,23 +108,25 @@ def navigation(sport, area):
     def link(url, label, active):
         return f'<a href="{url}"'+(' aria-current="page"' if active else '')+f'>{label}</a>'
     return ('<script src="/navigation-state.js"></script><nav class="product-nav" aria-label="Area">'+link(bet,'Bet Sheet',area=='bet')+
-        link('/performance/'+sport,'Performance',area=='performance')+'</nav>'+
+        link('/performance/'+sport,'Performance',area=='performance')+
+        (link('/wagers/nfl','My Wagers',area=='wagers') if sport=='nfl' else '')+'</nav>'+
         '<nav class="product-nav sports" aria-label="Sport">'+
-        link('/performance/nfl' if area=='performance' else '/', 'NFL',sport=='nfl')+
+        link('/performance/nfl' if area=='performance' else '/wagers/nfl' if area=='wagers' else '/', 'NFL',sport=='nfl')+
         link('/performance/mlb' if area=='performance' else '/mlb','MLB',sport=='mlb')+'</nav>')
 
 
-NAV_CSS = '.product-nav{display:flex;gap:8px;margin:12px 0}.product-nav a{display:inline-block;padding:10px 18px;border:1px solid #d7dfe7;border-radius:7px;background:white;color:#17314c;text-decoration:none;font-weight:600}.product-nav a[aria-current=page]{background:#102b49;color:white}.product-nav.sports{margin-bottom:24px}.product-nav a:focus-visible{outline:3px solid #16834c;outline-offset:2px}'
+NAV_CSS = '.product-nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.product-nav a{display:inline-block;padding:10px 18px;border:1px solid #d7dfe7;border-radius:7px;background:white;color:#17314c;text-decoration:none;font-weight:600}.product-nav a[aria-current=page]{background:#102b49;color:white}.product-nav.sports{margin-bottom:24px}.product-nav a:focus-visible{outline:3px solid #16834c;outline-offset:2px}'
 CSS = '''*{box-sizing:border-box}body{margin:28px;background:#f5f7fa;color:#18304a;font:15px/1.5 system-ui}main{max-width:1250px;margin:auto}h1{margin:0}h2{margin:0 0 10px}p{margin:8px 0}.panel{background:white;border:1px solid #dbe2e9;border-radius:12px;padding:24px;margin:18px 0}.filters{display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:#f3f6fa;border:1px solid #dce4ed;border-radius:10px;padding:16px}select,button{font:inherit;background:white;border:1px solid #c9d5e2;border-radius:6px;padding:6px 12px;color:#18304a}.metrics{display:flex;gap:18px;flex-wrap:wrap;margin:18px 0}.metric{flex:1;min-width:170px;padding:18px;background:#f2f6fa;border-radius:8px}.metric b{font-size:28px;display:block}.muted{color:#60738a}.notice{padding:14px;background:#fff6e5;border-left:4px solid #b88322}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;background:white}th{background:#102b49;color:white;text-align:left}td,th{padding:14px;border-bottom:1px solid #e1e7ed;vertical-align:top}td small{display:block;color:#60738a}table[aria-label="Comparison with 50% reference"] tbody th{background:#eaf0f6;color:#20334a;font-weight:600}summary{cursor:pointer;font-weight:600}details p{max-width:650px}a{color:#195c89}iframe{width:100%;height:80vh;border:1px solid #dbe2e9;border-radius:10px;background:white}dl{display:grid;grid-template-columns:minmax(100px,200px) 1fr;gap:8px}dd{margin:0;overflow-wrap:anywhere}.error{color:#8d3c21}@media(max-width:650px){body{margin:12px}.panel{padding:16px}.metric{min-width:120px}td,th{padding:10px}}'''
 
 
 CSS += """.summary-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.summary-heading h2{margin:0}.report-update{max-width:100%}.summary-dates{margin:12px 0 16px}.coverage-note{font-size:14px;font-weight:400;color:#7c6025}#update-result:empty{display:none}@media(max-width:600px){.summary-heading{align-items:flex-start}.summary-dates span{display:block;margin-top:5px}}"""
 
 
-def page(sport, body):
+def page(sport, body, area='performance'):
+    title = 'My Wagers' if area == 'wagers' else 'Performance'
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Pops’ Edge · '+sport.upper()+' Performance</title><style>'+BRAND_CSS+CSS+NAV_CSS+'</style></head><body><main>'
-        '<header class="brand-header">'+BRAND_MARK+'<h1>Pops’ Edge</h1></header>'+navigation(sport,'performance')+body+'</main></body></html>').encode()
+        '<title>Pops’ Edge · '+sport.upper()+' '+title+'</title><style>'+BRAND_CSS+CSS+NAV_CSS+'</style></head><body><main>'
+        '<header class="brand-header">'+BRAND_MARK+'<h1>Pops’ Edge</h1></header>'+navigation(sport,area)+body+'</main></body></html>').encode()
 
 
 class NFLReader:
