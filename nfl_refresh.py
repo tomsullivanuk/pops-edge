@@ -34,7 +34,8 @@ def baseline_time(value):
 
 
 class Workflow:
-    def __init__(self,root,inbox=None):
+    def __init__(self,root,inbox=None,*,comparison_store=None):
+        self.comparison_store = comparison_store
         self.root=Path(root).resolve();self.inbox=Path(inbox).expanduser().resolve() if inbox is not None else self.root/'Downloads/NFL';self.data=self.root/'Data/NFL'
         # A configured shared folder must already exist. Never manufacture an
         # empty substitute when iCloud or its configured location is unavailable.
@@ -140,7 +141,7 @@ class Workflow:
         self.performance_status=dict(state=state,message=message,week=week,report_id=r['report_id'])
         return r
 
-    def catalog(self):
+    def scan_inputs(self):
         paths={};listing=[]
         shared='com~apple~CloudDocs' in self.inbox.parts
         folder=dict(source='icloud' if shared else 'local',available=False,
@@ -173,6 +174,10 @@ class Workflow:
         except OSError:
             paths={};listing=[]
             folder['message']='Cannot read the downloads folder. Check its location, access permissions and iCloud downloads, then check again.'
+        return paths, listing, folder
+
+    def catalog(self):
+        paths, listing, folder = self.scan_inputs()
         self.files=paths
         return dict(files=listing,latest_inputs=newest(listing),inbox=str(self.inbox),input_folder=folder,status=self.status,boards=sorted(self.boards),performance=self.performance_config())
 
@@ -386,6 +391,12 @@ def handler(workflow,token,mlb_reports=None,mlb_update_config=None):
             if not self.trusted():return self.send(403,dict(error='Local access only'))
             path=urlsplit(self.path).path
             try:
+                if path=='/wagers/nfl':
+                    from nfl_wagers import render
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    html = render(workflow.data, query, latest=newest(workflow.scan_inputs()[1]),
+                                  additional_schedule_root=workflow.comparison_store)
+                    return self.send(200, html, 'text/html; charset=utf-8')
                 if path=='/performance/nfl':
                     return self.send(200,nfl_reader.render(parse_qs(urlsplit(self.path).query,keep_blank_values=True)),'text/html; charset=utf-8')
                 if path=='/navigation-state.js':
@@ -421,7 +432,9 @@ def handler(workflow,token,mlb_reports=None,mlb_update_config=None):
                     return self.send(200,html.encode(),'text/html; charset=utf-8')
                 if path=='/season':
                     from nfl_season_board import assemble,render
-                    html=render(assemble(workflow.data,list(workflow.boards.values()),workflow.candidate)).replace('</body>','<script src="/navigation-state.js"></script></body>')
+                    season = assemble(workflow.data, list(workflow.boards.values()), workflow.candidate,
+                                      additional_schedule_root=workflow.comparison_store)
+                    html=render(season).replace('</body>','<script src="/navigation-state.js"></script></body>')
                     return self.send(200,html.encode(),'text/html; charset=utf-8')
                 if path=='/api/state':return self.send(200,workflow.catalog())
                 m=re.fullmatch(r'/board/(board-[a-f0-9]{32}|activity-[a-f0-9]{32})/(board.html|comparison.json|complete.json)',path)
@@ -463,8 +476,10 @@ def handler(workflow,token,mlb_reports=None,mlb_update_config=None):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=Path.home()/'PopsEdge');p.add_argument('--inbox',type=Path,help='Existing NFL input folder, including an iCloud Drive folder; data archives remain under --root');p.add_argument('--port',type=int,default=8766);p.add_argument('--no-browser',action='store_true');p.add_argument('--mlb-reports',type=Path,help='Existing saved MLB reporting output root');p.add_argument('--mlb-update-config',type=Path,help='Trusted local configuration for explicit report updates');args=p.parse_args()
-    workflow=Workflow(args.root,args.inbox);server=ThreadingHTTPServer(('127.0.0.1',args.port),handler(workflow,secrets.token_hex(32),args.mlb_reports,args.mlb_update_config))
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=Path.home()/'PopsEdge');p.add_argument('--inbox',type=Path,help='Existing NFL input folder, including an iCloud Drive folder; data archives remain under --root');p.add_argument('--port',type=int,default=8766);p.add_argument('--no-browser',action='store_true');p.add_argument('--mlb-reports',type=Path,help='Existing saved MLB reporting output root');p.add_argument('--mlb-update-config',type=Path,help='Trusted local configuration for explicit report updates')
+    p.add_argument('--comparison-store', type=Path, help='Optional second store for saved NFL schedule observations')
+    args=p.parse_args()
+    workflow=Workflow(args.root,args.inbox,comparison_store=args.comparison_store);server=ThreadingHTTPServer(('127.0.0.1',args.port),handler(workflow,secrets.token_hex(32),args.mlb_reports,args.mlb_update_config))
     url=f'http://127.0.0.1:{server.server_port}/';print('NFL Bet Sheet: '+url,flush=True)
     if not args.no_browser:webbrowser.open(url)
     try:server.serve_forever()

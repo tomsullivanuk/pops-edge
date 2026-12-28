@@ -172,3 +172,31 @@ the full quantity sold. Require both quantities for this exception. Check
 the same conditions on repeated settlement rows outside the realized window.
 Keep the original sale proceeds and profit. Do not add a second payment.
 Settlement chronology and market identity checks still apply.
+
+## My Wagers · singles only
+
+GET `/wagers/nfl?season=2026` reads saved accounting evidence. It does
+not import files, download providers' data or modify records. Only
+reconciled KXNFLGAME- lots matched to the selected season enter returns.
+The season board and My Wagers share the same schedule selection, including
+the optional local `--comparison-store` for supplemental observations.
+The accounting archive remains in the primary data root.
+
+Use the common purchase identity for split fills and closes. Actual ROI
+divides net realized profit by entry cost including entry fees. The equal
+stake comparison averages purchase returns. Fees are shown separately and
+are already reflected in net profit. Ledger filters leave totals unchanged.
+
+Only forecasts with confirmed timing, available strictly before a pregame
+purchase, qualify for the ELWAY bands. Compare the contract estimate to
+all-in entry price. Assign each purchase to one band using total entry cost
+plus opening fees divided by total quantity across all its lots. Keep the
+individual lots in the ledger. The top band includes exactly 5¢. A forecast with
+unconfirmed publication time cannot qualify. Keep live and unverified
+purchases in realized totals when their accounting reconciles.
+
+Export freshness checks the entire saved pair by fingerprint. A changed
+export may require import even if only unrelated rows changed. Show that
+separately from singles discrepancies. Preserve both CSVs byte for byte.
+A combo-only pair contributes no lots, no profit estimate and no missing
+singles warning. Unresolved singles remain visible and excluded from ROI.

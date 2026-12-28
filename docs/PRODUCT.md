@@ -846,3 +846,16 @@ folder. This supersedes manual file selection described in historical NFL scope
 sections. Update actions remain explicit and research authority is unchanged.
 See [the automatic-input contract](NFL_AUTOMATIC_INPUTS.md).
 Implementation does not itself deploy the Mini runtime.
+
+## NFL My Wagers scope decision · 2026-12-28
+
+My Wagers covers single-game NFL winner contracts only. Use those singles
+for purchase counts, realized returns, fee totals and strategy comparisons.
+Keep combos outside active collection, leg matching, reconciliation, alerts
+and performance analysis. A ticket spanning two games is never two singles.
+This keeps comparisons with individual ELWAY predictions interpretable.
+The page does not report the whole Kalshi account.
+
+Keep original exports intact, including unrelated rows, and retain any
+previously saved combo metadata. No historical migration or deletion is
+authorized. See [NFL accounting](NFL_ACCOUNTING.md) for the read model.
