@@ -27,7 +27,8 @@ def url(season, week):
     return f'https://www.nfl.com/schedules/{season}/by-week/week-{week}'
 
 
-def parse(raw, season, week):
+def parse_details(raw, season, week):
+    """Validate the weekly query once, retaining its official summaries too."""
     scope(season, week)
     chunks=[]
     for m in re.finditer(r'self\.__next_f\.push\((\[.*?\])\)</script>', raw.decode('utf-8')):
@@ -68,7 +69,11 @@ def parse(raw, season, week):
         rows.append(dict(game_id=identity,season=season,week=week,home=home,away=away,
                          neutral=game['neutralSite'],kickoff=kickoff,status=game['status'],
                          venue=game.get('venue',{}).get('name')))
-    return sorted(rows,key=lambda r:r['game_id'])
+    return sorted(rows,key=lambda r:r['game_id']), found[0]
+
+
+def parse(raw, season, week):
+    return parse_details(raw, season, week)[0]
 
 
 def fetch(address):

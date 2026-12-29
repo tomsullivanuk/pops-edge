@@ -9,6 +9,7 @@ from datetime import timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import fcntl
+import io
 import json
 import nfl_forecast_import as base
 import nfl_excel_import as excel
@@ -236,6 +237,12 @@ class Performance:
             except Exception as exc:
                 return dict(error=type(exc).__name__ + ': ' + str(exc))
         if event['kind'] == 'schedule':
+            refs = p['files']
+            if set(refs) == {'receipt.json', 'source.html', 'started.json'}:
+                # Re-read and verify every blob, even on a parser cache hit.
+                files = {name: self.raw(key) for name, key in refs.items()}
+                return self._schedule_bytes(event, files, outcome_rule)
+            # Extra or missing members retain the original filesystem checks.
             with self.bundle(p['files']) as folder:
                 r = json.loads((folder / 'receipt.json').read_text())
                 raw = (folder / 'source.html').read_bytes()
@@ -259,6 +266,34 @@ class Performance:
                         markets.extend(json.loads((folder / f"response-{rec['sequence']:03d}.body").read_text())['markets'])
                 return dict(r, markets=markets)
         return p
+
+    def _schedule_bytes(self, event, files, outcome_rule):
+        """Replay one verified canonical bundle without a temporary directory."""
+        p = event['payload']
+        metadata = files['receipt.json']
+        raw = files['source.html']
+        # Preserve Path.read_text defaults for the original receipt check.
+        with io.TextIOWrapper(io.BytesIO(metadata)) as stream:
+            receipt = json.load(stream)
+        if (p['files']['source.html'] != receipt['raw_sha256']
+                or receipt['season'] != p['season'] or receipt['week'] != p['week']):
+            raise ValueError('Schedule identity mismatch')
+        if not instant(receipt['started_at']) <= instant(receipt['completed_at']) <= instant(event['at']):
+            raise ValueError('Schedule chronology mismatch')
+        if receipt.get('error'):
+            return dict(error=receipt['error'])
+
+        games = None
+
+        def parse_rows(source, season, week):
+            nonlocal games
+            rows, games = self.parsed(sources.schedule_inputs, source, season, week)
+            return rows
+
+        schedule.replay_bytes(metadata, raw, read_started=lambda: files['started.json'],
+                              parse_rows=parse_rows)
+        results = sources.outcomes_from_games(games, outcome_rule=outcome_rule)
+        return dict(receipt, outcomes=results)
 
     def _schedule(self, season, week, transport):
         with TemporaryDirectory() as tmp:

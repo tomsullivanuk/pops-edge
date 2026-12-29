@@ -1,6 +1,4 @@
 """Versioned NFL payout-evaluation adapters; no network or storage side effects."""
-import json
-import re
 from decimal import Decimal
 import nfl_schedule as schedule
 import nfl_comparison_board as board
@@ -11,36 +9,41 @@ D = Decimal
 
 def weekly_games(raw, season, week):
     """Resolve the same explicit query as legacy schedule parsing, retaining summaries."""
-    schedule.parse(raw, season, week)  # Preserve identity/scope validation.
-    chunks = []
-    for match in re.finditer(r'self\.__next_f\.push\((\[.*?\])\)</script>', raw.decode('utf-8')):
-        value = json.loads(match[1])
-        if len(value) == 2 and value[0] == 1 and isinstance(value[1], str):
-            chunks.append(value[1])
-    found = []
+    return schedule.parse_details(raw, season, week)[1]
 
-    def walk(value):
-        if isinstance(value, dict):
-            key = value.get('queryKey')
-            if isinstance(key, list) and len(key) == 2 and key[0] == 'useFetchFootballWeeklyGameDetails':
-                arg = key[1]
-                if str(arg.get('season')) == str(season) and str(arg.get('week')) == str(week) and arg.get('seasonType') == 'REG':
-                    found.append(value['state']['data'])
-            for child in value.values():
-                walk(child)
-        elif isinstance(value, list):
-            for child in value:
-                walk(child)
 
-    for line in ''.join(chunks).splitlines():
-        try:
-            value = json.loads(line.split(':', 1)[1])
-        except (ValueError, IndexError):
-            continue
-        walk(value)
-    if len(found) != 1:
-        raise ValueError('Ambiguous weekly summary query')
-    return found[0]
+def schedule_inputs(raw, season, week):
+    """Pure compact extraction shared by receipt and outcome parsing.
+
+    Keep only fields read by outcomes_from_games after complete schedule parsing.
+    Missing team IDs stay missing, preserving the original diagnostic.
+    """
+    rows, games = schedule.parse_details(raw, season, week)
+    compact = []
+    for g in games:
+        value = {k: g[k] for k in ('id', 'status')}
+        for side in ('homeTeam', 'awayTeam'):
+            value[side] = {k: g[side][k] for k in ('id',) if k in g[side]}
+        if 'summary' in g:
+            summary = g['summary']
+            if isinstance(summary, dict):
+                nonempty = bool(summary)
+                summary = {k: summary[k] for k in
+                    ('gameId', 'phase', 'quarter', 'startTime', 'homeTeam', 'awayTeam') if k in summary}
+                for side in ('homeTeam', 'awayTeam'):
+                    team = summary.get(side)
+                    if isinstance(team, dict):
+                        team = {k: team[k] for k in ('teamId', 'score') if k in team}
+                        score = team.get('score')
+                        if isinstance(score, dict):
+                            team['score'] = {k: score[k] for k in
+                                ('total', 'q1', 'q2', 'q3', 'q4', 'ot') if k in score}
+                        summary[side] = team
+                if nonempty and not summary:
+                    summary = {'_source_nonempty': True}
+            value['summary'] = summary
+        compact.append(value)
+    return rows, compact
 
 
 LEGACY_OUTCOME_RULE = 'nfl-weekly-outcome-v1'
@@ -50,9 +53,15 @@ OVERTIME_OUTCOME_RULE = 'nfl-weekly-outcome-v2'
 def outcomes(raw, season, week, *, outcome_rule=LEGACY_OUTCOME_RULE):
     if outcome_rule not in (LEGACY_OUTCOME_RULE, OVERTIME_OUTCOME_RULE):
         raise ValueError('Unsupported weekly outcome rule')
+    return outcomes_from_games(weekly_games(raw, season, week), outcome_rule=outcome_rule)
+
+
+def outcomes_from_games(games, *, outcome_rule=LEGACY_OUTCOME_RULE):
+    if outcome_rule not in (LEGACY_OUTCOME_RULE, OVERTIME_OUTCOME_RULE):
+        raise ValueError('Unsupported weekly outcome rule')
     final_phases = ('FINAL', 'FINAL_OVERTIME') if outcome_rule == OVERTIME_OUTCOME_RULE else ('FINAL',)
     result = {}
-    for game in weekly_games(raw, season, week):
+    for game in games:
         row = dict(state='awaiting-outcome', payout=None, issues=[], start=None)
         result[game['id']] = row
         try:
