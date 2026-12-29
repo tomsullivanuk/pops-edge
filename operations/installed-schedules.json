@@ -1,0 +1,129 @@
+{
+  "cooper.capture": {
+    "ProcessType": "Background",
+    "StartCalendarInterval": {
+      "Hour": 8,
+      "Minute": 0
+    }
+  },
+  "cooper.health": {
+    "ProcessType": "Background",
+    "RunAtLoad": true,
+    "StartCalendarInterval": {
+      "Hour": 8,
+      "Minute": 30
+    },
+    "StartInterval": 600
+  },
+  "cooper.import": {
+    "ProcessType": "Background",
+    "RunAtLoad": true,
+    "StartInterval": 300
+  },
+  "elway.shadow": {
+    "StartCalendarInterval": [
+      {
+        "Hour": 8,
+        "Minute": 37
+      },
+      {
+        "Hour": 12,
+        "Minute": 37
+      },
+      {
+        "Hour": 16,
+        "Minute": 37
+      },
+      {
+        "Hour": 20,
+        "Minute": 37
+      }
+    ]
+  },
+  "heartbeat": {
+    "ProcessType": "Background",
+    "RunAtLoad": true,
+    "StartInterval": 30
+  },
+  "ncaa.pilot": {
+    "RunAtLoad": true,
+    "StartCalendarInterval": {
+      "Minute": 5
+    }
+  },
+  "ncaa.registry": {
+    "StartCalendarInterval": {
+      "Hour": 6,
+      "Minute": 30
+    }
+  },
+  "nfl.periodic": {
+    "RunAtLoad": true,
+    "StartCalendarInterval": [
+      {
+        "Minute": 0
+      },
+      {
+        "Minute": 5
+      },
+      {
+        "Minute": 10
+      },
+      {
+        "Minute": 15
+      },
+      {
+        "Minute": 20
+      },
+      {
+        "Minute": 25
+      },
+      {
+        "Minute": 30
+      },
+      {
+        "Minute": 35
+      },
+      {
+        "Minute": 40
+      },
+      {
+        "Minute": 45
+      },
+      {
+        "Minute": 50
+      },
+      {
+        "Minute": 55
+      }
+    ]
+  },
+  "operations.health": {
+    "RunAtLoad": true,
+    "StartInterval": 300
+  },
+  "phone-alerts": {
+    "ProcessType": "Background",
+    "RunAtLoad": true,
+    "StartInterval": 60
+  },
+  "pr17c1.lifecycle": {
+    "RunAtLoad": false,
+    "StartCalendarInterval": {
+      "Minute": 7
+    }
+  },
+  "pr17c1.prospective": {
+    "RunAtLoad": false,
+    "StartInterval": 30
+  },
+  "recovery.watch": {
+    "RunAtLoad": true,
+    "StartInterval": 120
+  },
+  "saved-reader": {
+    "KeepAlive": true,
+    "RunAtLoad": true,
+    "ThrottleInterval": 10
+  }
+}
