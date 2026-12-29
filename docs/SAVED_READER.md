@@ -33,3 +33,20 @@ a private loopback application, not a remote authentication service.
 
 NCAA/COOPER, scheduler, recovery and live monitoring dependencies are
 separate integrations. This launcher does not replace the installed service.
+
+## Optional bindings
+
+The default retains canonical, in-memory NFL replay. The optional
+`--schedule-cache` flag uses the configured private state directory for
+disposable schedule parses. Keep state separate from data and input trees.
+Saved MLB collection receipts must match the selected regular or postseason
+package. Their download is digest checked. No MLB update control is installed.
+
+Only `--enable-nfl-actions` binds explicit preparation, generation, accounting
+and local upload requests. Generation can acquire provider data when invoked.
+Do not enable this flag for a read-only installation. Opening the page alone
+does not prepare or acquire anything. An upload requires an existing, separate
+Downloads/NFL directory under root. It stages a file there with an append-only
+receipt in state and cannot replace the automatic inbox or initiate import.
+A workbook requires its own publication timestamp. Refresh and accounting
+share the comparisons writer lock. An unfinished refresh remains visible.

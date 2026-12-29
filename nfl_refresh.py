@@ -373,9 +373,10 @@ class Workflow:
         finally:self.lock.release()
 
 
-def handler(workflow,token,mlb_reports=None,mlb_update_config=None):
+def handler(workflow,token,mlb_reports=None,mlb_update_config=None,*,nfl_reader=None):
     from performance_reader import NFLReader, MLBReader, DEFAULT_MLB, navigation, NAV_CSS, READER_ERRORS
-    nfl_reader = NFLReader(workflow.root/'Data/NFL/performance') if workflow is not None else None
+    if nfl_reader is None and workflow is not None:
+        nfl_reader = NFLReader(workflow.root/'Data/NFL/performance')
     mlb_reader = MLBReader(mlb_reports if mlb_reports is not None else DEFAULT_MLB)
     from mlb_performance_update import UpdateController
     updates = UpdateController(mlb_reader.root,mlb_update_config)

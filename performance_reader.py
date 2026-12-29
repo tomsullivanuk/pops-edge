@@ -411,7 +411,7 @@ class MLBReader:
             raise ValueError('Saved MLB report changed while reading; reopen the page')
         return assets,state
 
-    def render(self, query=None, *, updates=None, token=""):
+    def render(self, query=None, *, updates=None, token="", saved_collection=None):
         query=dict(query or {})
         phases=query.pop('phase',['regular-season'])
         if len(phases)!=1 or phases[0] not in {'regular-season','postseason'}:
@@ -420,13 +420,17 @@ class MLBReader:
         phase_controls='<form method="get" action="/performance/mlb"><label>Phase <select name="phase" onchange="this.form.submit()">'+''.join('<option value="'+v+'"'+(' selected' if phase==v else '')+'>'+label+'</option>' for v,label in [('regular-season','Regular season'),('postseason','Postseason')])+'</select></label></form>'
         if phase=='postseason' and self.root.name!='postseason':
             child=MLBReader(safe_path(self.root,'postseason'))
-            rendered=child.render(query,updates=updates,token=token).decode()
+            rendered=child.render(query,updates=updates,token=token,saved_collection=saved_collection).decode()
             rendered=rendered.replace('/performance/mlb/saved/','/performance/mlb/saved/postseason/')
             rendered=rendered.replace('<label>Period ', '<input type="hidden" name="phase" value="postseason"><label>Period ')
             return rendered.encode()
         status=updates.status() if updates else None
         from mlb_performance_update_view import panel
         controls=panel(status,token) if status else ""
+        if saved_collection is not None:
+            updates = saved_collection
+            status = updates.status()
+            controls = ""
         try:
             assets,state=self.assets()
             from mlb_performance_view import render

@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 import re
 import secrets
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import nfl_refresh
-from performance_reader import safe_path
+from performance_reader import safe_path, MLBReader, NFLReader
+from saved_collection import SavedCollection
+from upload_inbox import Workflow, stage_legacy
 
 HOST = '127.0.0.1'
 UPLOAD = '/api/nfl/upload'
@@ -65,15 +67,34 @@ class Config:
         return cls(**paths, port=port)
 
 
-def make_handler(config, *, actions=None):
-    workflow = nfl_refresh.Workflow(config.root, config.inbox, comparison_store=config.comparisons)
+def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
+    workflow = Workflow(config.root, config.comparisons, config.inbox)
+    mlb = MLBReader(config.mlb)
+    collection = SavedCollection(config.mlb)
+    if (cache or enable_nfl) and any(config.state.is_relative_to(path) or path.is_relative_to(config.state) for path in
+                     (config.root, config.mlb, config.comparisons, config.inbox)):
+        raise ValueError('Private state must be separate from input directories')
+    reader = NFLReader(workflow.data/'performance', schedule_cache_data=config.state if cache else None)
     token = secrets.token_hex(32)
-    parent = nfl_refresh.handler(workflow, token, config.mlb, None)
+    parent = nfl_refresh.handler(workflow, token, config.mlb, None, nfl_reader=reader)
     enabled = dict(actions or {})
+    if enable_nfl:
+        enabled.update({
+            '/api/prepare-inputs': workflow.prepare_inputs,
+            UPLOAD: lambda payload: stage_legacy(workflow, config.state, payload),
+            '/api/generate': workflow.generate,
+            '/api/generate-latest': workflow.generate_latest,
+            '/api/accounting': workflow.update_accounting,
+            '/api/accounting-latest': workflow.accounting_latest,
+        })
     if set(enabled) - ACTIONS or not all(map(callable, enabled.values())):
         raise ValueError('Invalid reader action')
 
     class Handler(parent):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(15)
+
         def trusted(self, write=False):
             host = f'{HOST}:{self.server.server_port}'
             headers = self.headers
@@ -104,6 +125,18 @@ def make_handler(config, *, actions=None):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
+            target = urlsplit(self.path)
+            try:
+                if target.path == '/performance/mlb':
+                    query = parse_qs(target.query, keep_blank_values=True)
+                    return self.send(200, mlb.render(query, saved_collection=collection), 'text/html; charset=utf-8')
+                if target.path == '/api/mlb/performance/update':
+                    return self.send(200, collection.status())
+                match = re.fullmatch(r'/performance/mlb/update/evidence/([0-9a-f]{32})/collection[.]json', target.path)
+                if match:
+                    return self.send(200, collection.download(match[1]), 'application/octet-stream')
+            except (ValueError, OSError, KeyError, TypeError):
+                return self.send(400, {'error': 'Saved collection unavailable'})
             return super().do_GET()
 
         def do_POST(self):
@@ -134,19 +167,30 @@ def make_handler(config, *, actions=None):
 
         do_PUT = do_PATCH = do_DELETE = unsupported
 
+    Handler.reader = reader
     Handler.workflow = workflow
     return Handler
 
 
-def server(config):
-    return ThreadingHTTPServer((HOST, config.port), make_handler(config))
+class ReaderServer(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def server_close(self):
+        super().server_close()
+        self.RequestHandlerClass.reader.cache.clear()
+
+
+def server(config, *, enable_nfl=False, cache=False):
+    return ReaderServer((HOST, config.port), make_handler(config, enable_nfl=enable_nfl, cache=cache))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--enable-nfl-actions', action='store_true')
+    parser.add_argument('--schedule-cache', action='store_true')
     args = parser.parse_args()
-    with server(Config.load(args.config)) as http:
+    with server(Config.load(args.config), enable_nfl=args.enable_nfl_actions, cache=args.schedule_cache) as http:
         print(f'http://{HOST}:{http.server_port}/', flush=True)
         try:
             http.serve_forever()
