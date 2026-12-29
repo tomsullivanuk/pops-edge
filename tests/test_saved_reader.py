@@ -24,8 +24,8 @@ class ReaderFixture(unittest.TestCase):
         self.file.write_text(json.dumps(dict(self.paths, port=0)))
         self.config = web.Config.load(self.file)
 
-    def start(self, actions=None):
-        http = (web.server(self.config) if actions is None else
+    def start(self, actions=None, **options):
+        http = (web.server(self.config, **options) if actions is None else
                 ThreadingHTTPServer((web.HOST, 0), web.make_handler(self.config, actions=actions)))
         self.assertEqual(http.server_address[0], '127.0.0.1')
         self.addCleanup(http.server_close)
