@@ -20,6 +20,23 @@ def retry_kind(old,root,now):
             and not old.get('warning') and not old.get('window_error')):
         return 'browser'
 
+def dispatch(root,action,folder,*,recovery):
+    # Use the same pause switch and journal. Never fall back to an unguarded action.
+    r=recovery
+    if r.root.resolve()!=(root.parent/'recovery-3a').resolve():return False
+    r.limits['COOPER browser']=2
+    ticket=r.reserve('COOPER browser','Table or page timeout')
+    if not ticket:return False
+    result='Failed'
+    try:
+        if not active(root,dt.datetime.now(c.CT)):
+            result='Paused';return False
+        action()
+        data=read(folder/'result.json')
+        if data['status']=='saved_locally':result='Validated'
+        return True
+    finally:r.finish(ticket,result)
+
 def imported(root,inbox,day,now):
     folder=root/'imports'
     if not (folder/'status.json').exists():return
@@ -87,8 +104,8 @@ def advance_retry(root,base,prior,day,targets,index,*,page):
             m['finished']=c.now()
             c.record(folder/'result.json',m)
 
-def advances(root,base,prior,data,now):
-    """Replay existing attempts only. Never dispatch recovery."""
+def advances(root,base,prior,data,now,*,retry=None):
+    """Replay existing attempts. Any new attempt requires an injected handler."""
     day=data['day']
     menu=data.get('available_dates',[])
     if data.get('window_error') or not menu or set(data['future'])!={x for x in menu if x>day}:return data
@@ -97,7 +114,9 @@ def advances(root,base,prior,data,now):
         targets={k for k,v in merged['future'].items() if v.get('error')=='TimeoutError' and timeout(v.get('diagnostic',{}))}
         if not targets:break
         folder=base/f'advance{idx}'
-        if not folder.exists():break
+        if not folder.exists():
+            if retry is None or not active(root,now) or (now-dt.datetime.fromisoformat(data['finished'])).total_seconds()<600:break
+            if not retry(base,prior,day,targets,idx,folder):break
         m=read(folder/'result.json')
         c.require(m['prior_sha256']==sha(raw(prior/'result.json')) and m['day']==day and not m.get('window_error')
                   and set(m['future'])==targets and set(m['targets'])==targets,'retry chain')
