@@ -27,6 +27,59 @@ The NCAA collection window is half-open from 2026-12-22 22:00 UTC to 2027-04-06 
 
 Use separate private copies for state, inputs, output archives and lock files. Supply mock transports, a test clock where supported, and recording callbacks for sends, mirrors, preload, restart, browser and workflow actions. Native Swift sources are separate helpers. Only their self-tests belong in offline validation. No commands here install a service or pair an account.
 
-On the installed reader the ELWAY inbox check runs every minute and snapshots every two minutes. Use Watch.check and Dashboard.collect explicitly in a harness. Preload.step handles one pending request with a supplied read function. The installed startup and completed-refresh triggers remain unbound. Page viewing alone cannot dispatch these jobs. The existing portable reader still serves its original Operations route. The new dashboard and recovery controls require separate integration and review before any cutover.
+On the installed reader the ELWAY inbox check runs every minute and snapshots every two minutes. Use Watch.check and Dashboard.collect explicitly in a harness. Preload.step handles one pending request with a supplied read function. The explicit offline bindings below do not start the installed background loops. Page viewing alone cannot dispatch these jobs.
 
 Scheduled NFL tests use synthetic responses. The transport must preserve the deployed distinction between normal markets and eligible championship events. No live routing, browser startup, provider credentials or user data are included. The ELWAY shadow check has no import authority. Never use a replay to replace prospective evidence.
+
+## Offline reader integration
+
+Use only private copies and a fresh, private state directory. The default
+saved reader retains its existing routes. To inspect the Operations dashboard
+locally, supply the usual saved-reader config with port 0 and pass
+`--offline-operations`. The optional `ncaa` path points to the copied support
+tree containing COOPER and NCAA-pilot-202612. Put copied MLB operations
+receipts in `state/mlb-operations`. Keep all inputs separate from state.
+Only use a private, writable copy of the comparisons store with its own
+refresh.lock for retry exclusion. Never reuse a production lock or profile.
+
+This mode disables NFL actions. It collects one snapshot and attempts one
+saved NFL Performance preload before serving. Recovery starts paused for new
+state. The authenticated toggle affects only the private recovery journal
+under `state/recovery-3a`. Missing and overdue records remain visible.
+Refreshing the view never collects data, starts preload or imports files.
+
+For deterministic tests use `saved_reader.make_handler(config, operations=True)`.
+The caller drives the following individual opportunities through `handler.ops`.
+
+- `startup()` collects a dashboard snapshot and queues a read.
+- `collect()` updates the snapshot. No timer is installed.
+- `check_workbook(prepare=..., generate=...)` uses recording fakes only.
+  Supply a private baseline under `state/elway-watch`. Missing baseline
+  means attention. A durable claim survives interruption and restart.
+- A completed workflow run queues a read after writer release. An incomplete
+  or failed run queues nothing. `preload.step()` consumes one pending read
+  through the same reader cache. A busy writer defers it. Recovery.warm
+  allows one bounded retry when enabled and eligible. The scheduled NFL
+  callback remains separate. No automatic loop consumes later requests.
+
+Keep single-writer cache admission and COOPER's separate output store.
+Whether to offer an equivalent inbox summary outside the input tree remains
+a Product Owner decision. Do not copy the installed summary writer.
+
+## Runtime inventory
+
+The offline reader and tests use Python 3.14.5 on macOS with the four
+pinned packages in requirements.txt. Isolate the following optional components.
+
+- The installed browser workflows use Playwright 1.66.1, greenlet 3.5.6 and
+  a Chrome channel. Offline tests inject pages. No browser, login, profile
+  or provider access is required for this mode.
+- The installed MLB signing environment includes cryptography 50.0.2,
+  cffi 2.1.1 and pycparser 3.12. Keep the existing pinned MLB installation
+  independent. The offline reader needs neither signing nor keys.
+- Swift 6.4.2 built the native helper self-tests. Real delivery and pairing
+  require separate macOS services and approvals. Never copy those bindings
+  into a replay environment.
+
+These are observed versions. They do not authorize installing services,
+scheduling tasks, acquiring data, changing credentials or switching traffic.

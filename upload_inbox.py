@@ -98,10 +98,16 @@ class Workflow(original.Workflow):
 
     def run(self,*args,**kwargs):
         handle=self._writer_handle
-        try:return super().run(*args,**kwargs)
+        try:
+            result = super().run(*args,**kwargs)
+            complete = self.status.get('state') == 'complete'
         finally:
             self._writer_handle=None
             if handle is not None:handle.close()
+        preload = getattr(self, 'preload', None)
+        if complete and preload is not None:
+            preload.request('NFL refresh')
+        return result
 
     def update_accounting(self,payload):
         if not isinstance(payload,dict) or set(payload)!={'activity','pnl'}:raise ValueError('Select All Activity and realized P&L files')
