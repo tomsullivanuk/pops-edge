@@ -81,6 +81,74 @@ class NFLReaderTests(unittest.TestCase):
             p.write_bytes(bytes([raw[0]^1])+raw[1:]);os.utime(p,ns=(stat.st_atime_ns,stat.st_mtime_ns))
             self.assertIn(b'weekly performance unavailable',self.reader.render({}))
 
+    def test_streamed_snapshot_limits_and_cleanup(self):
+        cache = self.reader.cache
+        (self.root/'chunk-test').write_bytes(b'0123456789')
+        (self.root/'.lock').touch()
+        with patch.object(cache, 'CHUNK_BYTES', 3):
+            identity, sizes = cache.scan()
+            self.assertEqual(sizes['chunk-test'], 10)
+            self.assertTrue(all(type(v) is int for v in sizes.values()))
+            self.assertNotIn('.lock', sizes)
+            with patch.object(cache, 'MAX_BYTES', sum(sizes.values())):
+                cache.prepare()
+                snapshot = Path(cache.temporary.name)
+                self.assertEqual((snapshot/'chunk-test').read_bytes(), b'0123456789')
+                self.assertFalse((snapshot/'.lock').exists())
+                self.assertEqual(cache.identity, identity)
+                cache.clear()
+                self.assertFalse(snapshot.exists())
+            with patch.object(cache, 'MAX_BYTES', sum(sizes.values()) - 1):
+                with self.assertRaisesRegex(ValueError, 'exceeds'):
+                    cache.prepare()
+
+    def test_insufficient_disk_rejects_before_copy(self):
+        cache = self.reader.cache
+        size = sum(cache.scan()[1].values())
+        with patch('nfl_reader_cache.shutil.disk_usage') as usage, patch.object(
+                cache, 'scan', wraps=cache.scan) as scan:
+            usage.return_value.free = size + cache.FREE_RESERVE - 1
+            with self.assertRaisesRegex(ValueError, 'Insufficient temporary disk'):
+                cache.prepare()
+            scan.assert_called_once_with()
+            self.assertFalse(usage.call_args.args[0].exists())
+            self.assertIsNone(cache.identity)
+
+    def test_change_after_copy_discards_snapshot(self):
+        cache = self.reader.cache
+        scan = cache.scan
+        paths = []
+        def changing(destination=None):
+            result = scan(destination)
+            if destination is not None:
+                paths.append(destination)
+                (self.root/'new-event').write_bytes(b'changed')
+            return result
+        with patch.object(cache, 'scan', changing):
+            with self.assertRaisesRegex(ValueError, 'changed while reading'):
+                cache.prepare()
+        self.assertFalse(paths[0].exists())
+        self.assertIsNone(cache.engine)
+        self.assertIsNone(cache.identity)
+
+    def test_failed_copy_cleans_up_and_can_retry(self):
+        cache = self.reader.cache
+        stream = cache._stream
+        outputs = []
+        def interrupted(path, target, remaining):
+            result = stream(path, target, remaining)
+            if target is not None:
+                outputs.append(target)
+                raise OSError('copy interrupted')
+            return result
+        with patch.object(cache, '_stream', interrupted):
+            with self.assertRaisesRegex(OSError, 'copy interrupted'):
+                cache.prepare()
+        self.assertFalse(outputs[0].exists())
+        self.assertIsNone(cache.temporary)
+        self.assertIsNotNone(cache.prepare())
+        cache.clear()
+
     def test_snapshot_detects_mutation_during_read(self):
         self.fixture.refresh();self.fixture.finish();self.save()
         original=self.reader._render
