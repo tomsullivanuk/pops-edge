@@ -217,6 +217,8 @@ def build(store,verified,forecast_store,schedule_run,kalshi_run,activity=None):
                             (Path(kalshi_run),'kalshi',['started.json','summary.json','complete.json'])]:
         if name=='kalshi':
             manifest=json.loads((root/'complete.json').read_text())
+            if 'discovery_sha256' in manifest:
+                files.append('shared-discovery.json')
             for i,r in enumerate(manifest['requests'],1):
                 if r['sequence']!=i:raise ValueError('Invalid capture sequence')
                 files.extend([f'response-{i:03d}.body',f'response-{i:03d}.json'])

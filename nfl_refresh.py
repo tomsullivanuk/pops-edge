@@ -320,6 +320,7 @@ class Workflow:
             enrolled=set()
             if engine:
                 enrolled={(e['payload']['season'],e['payload']['week']) for e in engine.events() if e['kind']=='import'}
+            discovery = {}  # This workbook only, never research captures.
             for index,week in enumerate(candidate['weeks'],1):
                 try:
                     self.status=dict(state='running',message=f'Refreshing week {week} ({index} of {len(verified)}): schedule…')
@@ -333,7 +334,7 @@ class Workflow:
                         pending_dates.append(dict(week=week,schedule=str(sf),games=len(s['rows'])))
                         continue
                     self.status=dict(state='running',message=f'Refreshing week {week} ({index} of {len(verified)}): prices…')
-                    kf,k=kalshi.capture(self.data/'kalshi',min(dates),max(dates))
+                    kf,k=kalshi.capture(self.data/'kalshi',min(dates),max(dates),discovery=discovery)
                     if k['state']!='complete':raise ValueError('Kalshi capture incomplete')
                     folder,data=board.build(self.data/'boards',verified[week],self.data/'forecasts',sf,kf,activity_path)
                     board.replay(folder)
