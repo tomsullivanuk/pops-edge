@@ -61,11 +61,18 @@ class Workflow:
         except (ValueError,OSError,KeyError) as exc:
             return dict(enabled=False,state='error',message='Weekly model capture unavailable: '+str(exc))
 
-    def automatic_comparison_week(self,engine,season,weeks):
-        # Selection is an operational convenience; the service still enforces evidence eligibility.
+    def automatic_comparison_week(self,engine,season,weeks,completed=None):
+        # Completion suppresses acquisition only; the service still enforces eligibility.
+        if completed is None:
+            self.status=dict(state='running',message='Checking retained final results for completed weeks…')
+            completed=engine.completed_weeks(kalshi.utc())
         for week in range(1,19):
+            if (season,week) in completed:
+                continue
+            self.status=dict(state='running',message=f'Choosing comparison week — Week {week}: schedule…')
             self.performance_status=dict(state='running',message=f'Checking the Week {week} comparison schedule…')
             engine.observe_results(season,week)
+            self.status=dict(state='running',message=f'Choosing comparison week — Week {week}: validating saved evidence…')
             self.performance_status=dict(state='running',message=f'Validating saved evidence for the Week {week} comparison window…')
             report=engine.report(season,week,kalshi.utc())
             if report.get('protocol') == GAME_PROTOCOL:
@@ -294,12 +301,14 @@ class Workflow:
             source.write_once(activity_path.parent/('import-'+uuid.uuid4().hex+'.json'),source.encode(dict(imported_at=kalshi.utc(),source_sha256=source.digest(activity))))
             self.candidate=candidate;self.activity=activity_path
             season=candidate['season'];failures=[];completed=[];pending_dates=[]
-            engine=None;performance_errors=[]
+            engine=None;performance_errors=[];completed_research=frozenset()
             if performance_week is not None:
                 try:
                     engine=RefreshPerformance(self.data/'performance', schedule_cache_data=self.data)
+                    self.status=dict(state='running',message='Checking retained final results for completed weeks…')
+                    completed_research=engine.completed_weeks(kalshi.utc())
                     if performance_week=='auto':
-                        performance_week=self.automatic_comparison_week(engine,season,candidate['weeks'])
+                        performance_week=self.automatic_comparison_week(engine,season,candidate['weeks'],completed=completed_research)
                     if performance_week is not None:
                         if performance_week not in candidate['weeks']:raise ValueError('Selected week is absent from the workbook')
                         engine=self.capture_performance(raw,name,season,performance_week,retry_missing,engine=engine,**({'file_time':candidate['file_time']} if candidate.get('file_time') else {}))
@@ -335,7 +344,8 @@ class Workflow:
                     # Refresh previously enrolled weeks even with a one-week workbook.
                     for old_season,old_week in sorted(enrolled):
                         self.status=dict(state='running',message=f'Validating saved evidence and updating Week {old_week} performance results…')
-                        if old_season!=season or old_week not in candidate['weeks']:
+                        if ((old_season, old_week) not in completed_research
+                                and (old_season != season or old_week not in candidate['weeks'])):
                             engine.observe_results(old_season,old_week)
                         engine.save_report(old_season,old_week,kalshi.utc())
                     if type(performance_week) is int:

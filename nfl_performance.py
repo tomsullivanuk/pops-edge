@@ -436,6 +436,71 @@ class Performance:
                 return self.append('market', dict(attempt_id=attempt['id'], import_id=event['id'],
                     schedule_id=s_event['id'], retry=retry, season=season, week=week, files=self.archive(folder)))
 
+    def completed_weeks(self, boundary):
+        """Operational fetch suppression from freshly verified retained final results.
+
+        No report, permanent flag or calendar assumption grants completion. This
+        does not authorize capture/scoring and does not change report replay.
+        """
+        at = instant(boundary)
+        if at > instant(self.clock()):
+            raise ValueError('Analysis boundary is in the future')
+        if at < instant(self.activation['effective_at']):
+            raise ValueError('Boundary precedes activation')
+        events = [e for e in self.events() if instant(e['at']) <= at]
+        # Validate all referenced material, including unselected/off-week sources.
+        values = {e['id']: self.decode(e, outcome_rule=sources.OVERTIME_OUTCOME_RULE) for e in events}
+        histories = {}
+        cohort = self.validate_starting_cohort()
+        if cohort:
+            histories[(2026, 1)] = [(self.activation['effective_at'],
+                                    dict(cohort['receipt'], outcomes=cohort['outcomes']))]
+        for e in events:
+            if e['kind'] == 'schedule':
+                p = e['payload']
+                schedule.scope(p['season'], p['week'])
+                histories.setdefault((p['season'], p['week']), []).append((e['at'], values[e['id']]))
+        complete = set()
+        for key, history in histories.items():
+            identities = {}
+            slots = {}
+            conflict = False
+            for _, observation in history:
+                if observation.get('error'):
+                    continue
+                for game in observation['rows']:
+                    gid = game['game_id']
+                    identity = (game['home'], game['away'], game['neutral'])
+                    slot = identity[:2]
+                    if gid in identities and identities[gid] != identity:
+                        conflict = True
+                    if slot in slots and slots[slot] != gid:
+                        conflict = True
+                    identities[gid] = identity
+                    slots[slot] = gid
+            archived_at, latest = history[-1]
+            if latest.get('error') or conflict or not identities:
+                continue
+            # A removed, postponed or unresolved game must not disappear from the
+            # population simply because a later response lists fewer games.
+            if {g['game_id'] for g in latest['rows']} != set(identities):
+                continue
+            # Attaching a capture later must not move its response observation time.
+            received_at = instant(latest['completed_at'])
+            finished = True
+            for game in latest['rows']:
+                outcome = latest['outcomes'].get(game['game_id'], {})
+                if not game['kickoff'] or outcome.get('state') != 'final':
+                    finished = False
+                    break
+                latest_start = max(instant(game['kickoff']), instant(outcome['start'])) if outcome.get('start') else instant(game['kickoff'])
+                if not latest_start < received_at <= instant(archived_at) <= at:
+                    finished = False
+                    break
+            if finished:
+                complete.add(key)
+        return frozenset(complete)
+
     def report(self, season, week, boundary, *, source_boundary=None, outcome_rule=sources.OVERTIME_OUTCOME_RULE,
                matching_version=sources.board.MATCHING_VERSION):
         """Pure saved-source replay. No writes, no network, no inferred holdings."""
