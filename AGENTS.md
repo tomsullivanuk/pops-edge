@@ -51,11 +51,15 @@ Access to a target grants no additional authority.
 
 At session start, run `hostname` and `whoami` before repository discovery. Report the verified execution context. For SSH, repeat both checks inside the remote session against the designated target. Keep machine identifiers and connection details private. Verify GitHub `main` and read its complete root `AGENTS.md` even when a deployment or development checkout is pinned.
 
-Unless the Product Owner specifies another environment, use this division of work.
+GitHub is canonical for reviewed code. The Product Owner assigns these roles.
 
-- **Mini, directly or over verified SSH** — Implement, commit and validate in isolation. Run production diagnostics, deployments, monitoring and scheduled jobs on the Mini. Normal operations must continue when the Air is offline.
-- **Air** — Use an isolated integration checkout and the Air's own authenticated GitHub access for authorized pushes, PR management and merges. Fetch the exact validated Git commit from the Mini. Verify the full commit ID, tree and change set before publication and the remote head afterward. Preserve the tested history.
-- **Direct Mini fallback** — If the Air cannot publish, follow the diagnostic protocol for access failures, report the switch and verify direct Mini execution, authentication and remote state before proceeding. Use only existing authorization that permits this route. An explicit Air-only instruction still applies. If neither route is available, retain the validated commit and pause publication.
+- **Air** — Develop, test offline, commit and publish from an isolated checkout. Use the same integration and scheduling code with simulated inputs, clocks and external effects. Use the Air's own GitHub access for authorized pushes, draft PRs and merges.
+- **Mini, directly or over verified SSH** — Stage exact GitHub revisions in isolation and replay frozen historical inputs locally. Keep original archives and private operational state on the Mini. The Mini alone runs live production, diagnostics, monitoring and scheduled operations. Normal operation must continue with the Air offline.
+- **Unavailable target** — Pause affected work and continue independent authorized work. Never silently substitute hosts. Publication from the Mini requires a new explicit Product Owner exception.
+
+Verify the full commit, tree, transfer checksum, clean checkout and isolation before Mini replay. Record separate acceptance against the exact head and verify the integrated revision after merge. Track each installed component against its approved revision or legacy manifest. Investigate drift before promotion. Retain emergency patches and reconcile them through an Air PR.
+
+Offline acceptance, live commissioning and production cutover are separate decisions. A merge grants no authority to deploy, change credentials or access policies, schedule work, acquire live data or send notifications. Require a verified restore, named rollback target and explicit scope before cutover. Preserve original evidence and record missed observations without backfill.
 
 Follow the [Air and Mini workflow](docs/CODEX_WORKFLOW.md#air-and-mini-workflow). The Mini SSH session does not need GitHub write access for this workflow. Do not forward credentials or unlock the login Keychain to publish. A draft stays in draft through corrections and acceptance unless the Product Owner authorizes a transition. Merge and deployment each require explicit authorization.
 
