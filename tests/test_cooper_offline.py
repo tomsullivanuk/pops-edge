@@ -85,6 +85,7 @@ class Offline(unittest.TestCase):
         frame=Mock()
         control=Mock()
         control.count.return_value=1
+        control.input_value.return_value=day
         control.evaluate.return_value=day
         control.evaluate_all.return_value=[day]
         control.locator.return_value=control
@@ -208,3 +209,60 @@ class Offline(unittest.TestCase):
             c.record(base/'advance1'/'future'/target/'snapshot.json',dict(games=5))
             with self.assertRaises(ValueError):
                 retry.advances(root,base,base,original,at)
+
+class Transitions(unittest.TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder=Path(tmp.name)
+        self.page=Mock()
+        self.frame=Mock()
+        self.date=Mock()
+        self.date.input_value.return_value='2026-12-27'
+        self.date.locator.return_value.count.return_value=1
+        self.date.evaluate.return_value='2026-12-27'
+        self.conference=Mock()
+        self.conference.input_value.return_value=''
+        self.other=Mock()
+        self.other.count.return_value=1
+        self.other.evaluate_all.return_value=['old','pair']
+        self.frame.locator.side_effect=lambda x: self.date if 'Date' in x else (
+            self.conference if 'Conference' in x else self.other)
+        self.log=dict(pages=[])
+        self.first=('1–25',[['score']]*25,[[str(i),'B'] for i in range(25)],False)
+        self.last=('26–26',[['score']],[['25','B']],True)
+        self.page.context.new_cdp_session.return_value.send.return_value={'data':'fixture'}
+
+    def run_capture(self):
+        with patch.object(c,'state',side_effect=[self.first,self.first,self.last,self.last,self.last]), patch.object(
+                c,'choose',return_value=self.frame), patch.object(c,'verify'):
+            return c.capture(self.page,'2026-12-29',self.folder,self.log,self.frame)
+
+    def test_changed_date_and_second_page(self):
+        self.assertEqual(self.run_capture(),26)
+        self.date.select_option.assert_called_once_with('2026-12-29')
+        self.conference.select_option.assert_not_called()
+        calls=self.frame.wait_for_function.call_args_list
+        self.assertEqual([x.kwargs['arg'] for x in calls],[['old','pair'],sum(self.first[2],[])])
+        self.other.get_by_role.return_value.click.assert_called_once()
+
+    def test_stale_date_no_save(self):
+        self.frame.wait_for_function.side_effect=TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.run_capture()
+        self.assertFalse(self.log['pages'])
+
+    def test_partial_old_table(self):
+        self.other.evaluate_all.return_value=['B','1','old','pair']
+        with self.assertRaisesRegex(ValueError,'unchanged_table'):
+            self.run_capture()
+        self.assertFalse(self.log['pages'])
+
+    def test_stale_second_page(self):
+        self.date.input_value.return_value='2026-12-29'
+        self.frame.wait_for_function.side_effect=TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.run_capture()
+        self.date.select_option.assert_not_called()
+        self.other.get_by_role.return_value.click.assert_called_once()
+        self.assertEqual(len(self.log['pages']),1)

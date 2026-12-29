@@ -148,32 +148,40 @@ def capture(page, day, folder, log, frame=None, page_signatures=None):
     date = frame.locator('select[aria-label="Date"]')
     require(date.locator(f'option[value="{day}"]').count()==1, "day_unavailable")
     future='observed_date' in log
-    if future and date.input_value()!=day:
-        previous=frame.locator("table.ct-t tbody").evaluate_all("xs=>xs.map(x=>x.innerHTML)")
-    else:
-        previous=None
+    changing=date.input_value()!=day
+    # Compare live team identities, independent of formatting or score changes.
+    teams=frame.locator('table.ct-t tbody tr [data-tid]')
+    previous=teams.evaluate_all('xs=>xs.map(x=>x.dataset.tid)') if changing else []
     mark(log,'select_date')
-    date.select_option(day)
+    if changing:date.select_option(day)
     mark(log,'select_conference')
-    frame.locator('select[aria-label="Conference"]').select_option("")
+    conference=frame.locator('select[aria-label="Conference"]')
+    if conference.input_value()!="":conference.select_option("")
     mark(log,'snapshot_setup')
     cdp = page.context.new_cdp_session(page)
     seen = set()
     for i in range(1,21):
         expect = len(seen)+1
         mark(log,'first_row',i)
+        deadline=time.monotonic()+30
         frame.locator("table.ct-t tbody tr").first.wait_for(timeout=30000)
         if i>1 or frame.locator(".ct-pager").count():
             mark(log,'page_range',i)
             frame.locator(".ct-pager .ct-page-range").filter(has_text=re.compile(rf"^{expect}[–-]")).wait_for(timeout=30000)
+        # Filters and range can change before the old rows are replaced.
+        # Wait for the old page to leave without clicking Next a second time.
+        old=previous if i==1 else [t for pair in ids for t in pair]
+        if old:
+            frame.wait_for_function('old=>{const xs=Array.from(document.querySelectorAll("table.ct-t tbody tr [data-tid]"),x=>x.dataset.tid);return xs.length>0 && JSON.stringify(xs)!==JSON.stringify(old)}',arg=old,timeout=max(1,int((deadline-time.monotonic())*1000)))
         page.wait_for_timeout(450)
         mark(log,'active_frame',i)
         require(choose(page) is frame, "active_frame_changed")
         mark(log,'table_state',i)
         before = state(frame,day)
-        if i==1 and previous:
-            require(previous!=frame.locator("table.ct-t tbody").evaluate_all("xs=>xs.map(x=>x.innerHTML)"),"unchanged_table")
         span, rows, ids, last = before
+        if i==1 and previous:
+            prior_pairs={frozenset(pair) for pair in zip(previous[::2],previous[1::2])}
+            require(not any(frozenset(pair) in prior_pairs for pair in ids),"unchanged_table")
         if page_signatures is not None:
             # A paginated date finishes on its last page. A stale first page
             # after the switch can differ from that last page yet still be old.
