@@ -69,6 +69,12 @@ class Workflow(original.Workflow):
     def __init__(self,root,comparison_store,inbox=None):
         super().__init__(root,inbox,comparison_store=comparison_store)
         self.comparison_store=Path(comparison_store);self._writer_handle=None
+        # Select by embedded capture chronology, independent of transfer times.
+        from nfl_predictions import folders
+        self.boards = {}
+        for folder in folders(self.data):
+            record = json.loads((folder/'comparison.json').read_bytes())
+            self.boards[f"{record['season']}-{record['week']}"] = folder
         attempts=list((self.data/'refreshes').glob('*/started.json'))
         if attempts:
             latest=max(attempts,key=lambda p:source.timestamp(json.loads(safe_path(self.data, str(p.relative_to(self.data))).read_bytes())['at'])).parent
