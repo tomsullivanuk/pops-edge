@@ -1,0 +1,280 @@
+"""COOPER evidence capture from an injected, already-open page. No browser startup."""
+import datetime as dt
+import email.policy
+import fcntl
+import hashlib
+import json
+import os
+import re
+import time
+import uuid
+from email.parser import BytesParser
+from cooper_archive import Games, require, safe_reason
+from zoneinfo import ZoneInfo
+
+URL = "https://www.natesilver.net/p/cooper-college-basketball-predictions"
+CT = ZoneInfo("America/Chicago")
+UTC = dt.timezone.utc
+
+def now():
+    return dt.datetime.now(UTC).isoformat()
+
+def write(path, data):
+    tmp = path.with_suffix(".tmp-" + uuid.uuid4().hex)
+    with tmp.open("xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+def record(path, obj):
+    write(path, json.dumps(obj, indent=2).encode())
+
+def parse(source):
+    h = Games()
+    h.feed(source)
+    return h.span.strip(), h.rows
+
+def verify(blob, expected):
+    require(0 < len(blob) <= 64000000, "archive_size")
+    msg = BytesParser(policy=email.policy.default).parsebytes(blob)
+    found = []
+    for part in msg.walk():
+        if part.get_content_type() == "text/html":
+            data = part.get_payload(decode=True)
+            if b'away_p_win' in data:
+                parsed = parse(data.decode(part.get_content_charset() or "utf-8"))
+                if parsed[1]:
+                    found.append(parsed)
+    require(found and all(x == expected for x in found), "missing_or_conflicting_archive_frame")
+
+def state(frame, day):
+    view = frame.evaluate("""() => {
+      const q = s => document.querySelector(s);
+      const next = [...document.querySelectorAll('.ct-pager button')].find(b=>b.textContent.trim()==='Next');
+      return [q('select[aria-label="Date"]').value,q('select[aria-label="Conference"]').value,
+              next ? next.disabled : null, q('table.ct-t').outerHTML+(q('.ct-pager')?.outerHTML||''),
+              [...document.querySelectorAll('table.ct-t tbody tr')].map(r=>
+                [...r.querySelectorAll('[data-tid]')].map(e=>e.dataset.tid))];
+    }""")
+    require(view[:2] == [day,""], "wrong_date_filter_or_pager")
+    span, rows = parse(view[3])
+    ids = view[4]
+    require(len(rows)==len(ids) and all(len(x)==2 and all(x) and x[0]!=x[1] for x in ids), "missing_team_ids")
+    return span, rows, ids, view[2]
+
+def visible(frame):
+    # A child document can render normally inside a hidden outer iframe.
+    while frame.parent_frame is not None:
+        element=frame.frame_element()
+        if not element.is_visible() or not element.evaluate("""el => {
+            for(let e=el;e;e=e.parentElement)
+                if(e.hidden || e.inert || e.getAttribute('aria-hidden')==='true' ||
+                   getComputedStyle(e).opacity==='0') return false;
+            return true;
+        }"""):
+            return False
+        frame=frame.parent_frame
+    return True
+
+def choose(page):
+    # A frame can be replaced between enumeration and inspecting its controls.
+    # Retry the entire selection so two visible tables can never be collapsed.
+    for n in range(4):
+        try:
+            return _choose_once(page)
+        except Exception as exc:
+            Error = getattr(page, "frame_error", ())
+            if not isinstance(exc, Error) or page.is_closed() or n == 3 or not any(t in str(exc).lower() for t in (
+                    "frame was detached", "frame has been detached", "target page, context or browser has been closed",
+                    "execution context was destroyed")):
+                raise
+            page.wait_for_timeout(350)
+    raise RuntimeError("unstable frames")
+
+def _choose_once(page):
+    candidates=[]
+    for f in page.frames:
+        if not f.locator('select[aria-label="Date"]').count():
+            continue
+        button=f.get_by_role("button",name="Table",exact=True)
+        if button.count()==1 and button.is_visible() and visible(f) and "Upcoming games" in f.locator("body").inner_text():
+            candidates.append(f)
+    require(len(candidates)<=1, "multiple_visible_games_frames")
+    return candidates[0] if candidates else None
+
+def mark(log,stage,page=1):
+    if log is None:
+        return
+    previous=log.get('diagnostic',{})
+    log['diagnostic']=dict(stage=stage,page=page,last_ok=previous.get('stage'),
+                           entered=now(),target=log['day'])
+
+def finish_trace(log,action,reason=None):
+    d=log.get('diagnostic')
+    if not d:
+        return
+    end=dt.datetime.now(UTC)
+    d.update(outcome=action,ended=end.isoformat(),
+             elapsed_ms=round((end-dt.datetime.fromisoformat(d['entered'])).total_seconds()*1000))
+    if reason:
+        d['reason']=reason
+    else:
+        d['last_ok']=d['stage']
+
+def open_table(page,log=None):
+    mark(log,'frame_lookup')
+    deadline=time.monotonic()+65
+    page.wait_for_timeout(4000)
+    next_scroll=time.monotonic()+1
+    while True:
+        frame=choose(page)
+        if frame is not None and frame.locator('select[aria-label="Date"] option').count():
+            break
+        require(time.monotonic()<deadline, "check_login_or_game_frame")
+        if time.monotonic()>=next_scroll:
+            page.evaluate("window.scrollBy(0, Math.max(400, window.innerHeight*0.65))")
+            next_scroll=time.monotonic()+1.5
+        page.wait_for_timeout(500)
+    mark(log,'table_activation')
+    button=frame.get_by_role("button",name="Table",exact=True)
+    if button.get_attribute('aria-pressed')!='true':button.click()
+    return frame
+
+def capture(page, day, folder, log, frame=None, page_signatures=None):
+    log.setdefault('day',day)
+    if frame is None: frame=open_table(page,log)
+    mark(log,'date_option')
+    date = frame.locator('select[aria-label="Date"]')
+    require(date.locator(f'option[value="{day}"]').count()==1, "day_unavailable")
+    future='observed_date' in log
+    if future and date.input_value()!=day:
+        previous=frame.locator("table.ct-t tbody").evaluate_all("xs=>xs.map(x=>x.innerHTML)")
+    else:
+        previous=None
+    mark(log,'select_date')
+    date.select_option(day)
+    mark(log,'select_conference')
+    frame.locator('select[aria-label="Conference"]').select_option("")
+    mark(log,'snapshot_setup')
+    cdp = page.context.new_cdp_session(page)
+    seen = set()
+    for i in range(1,21):
+        expect = len(seen)+1
+        mark(log,'first_row',i)
+        frame.locator("table.ct-t tbody tr").first.wait_for(timeout=30000)
+        if i>1 or frame.locator(".ct-pager").count():
+            mark(log,'page_range',i)
+            frame.locator(".ct-pager .ct-page-range").filter(has_text=re.compile(rf"^{expect}[–-]")).wait_for(timeout=30000)
+        page.wait_for_timeout(450)
+        mark(log,'active_frame',i)
+        require(choose(page) is frame, "active_frame_changed")
+        mark(log,'table_state',i)
+        before = state(frame,day)
+        if i==1 and previous:
+            require(previous!=frame.locator("table.ct-t tbody").evaluate_all("xs=>xs.map(x=>x.innerHTML)"),"unchanged_table")
+        span, rows, ids, last = before
+        if page_signatures is not None:
+            # A paginated date finishes on its last page. A stale first page
+            # after the switch can differ from that last page yet still be old.
+            signature=hashlib.sha256(json.dumps([ids,rows]).encode()).digest()
+            require(page_signatures.setdefault(signature,day)==day,"unchanged_table")
+        keys = {tuple(sorted(x)) for x in ids}
+        require(len(keys)==len(rows) and not keys.intersection(seen), "overlap")
+        single = i==1 and not span and last is None and 0<len(rows)<=25
+        require(single or 0<len(rows)<=25 and (last or len(rows)==25) and
+                span.replace("–","-")==f"{expect}-{expect+len(rows)-1}", "page_gap_or_size")
+        require(all(all(cell or (future and k in (2,5)) for k,cell in enumerate(row))
+                    for row in rows), "empty_cell")
+        default=date.evaluate("el=>el.querySelector('option[selected]')?.value || ''")
+        start = now()
+        mark(log,'browser_snapshot',i)
+        data = cdp.send("Page.captureSnapshot",{"format":"mhtml"})["data"].encode()
+        received = now()
+        mark(log,'snapshot_state',i)
+        require(choose(page) is frame and before==state(frame,day), "changed_during_save")
+        mark(log,'snapshot_validation',i)
+        verify(data,(span,rows))
+        confirmed_short=False
+        if single and len(rows)<25 and frame.locator("div.ct-more:empty").count()==1 and not frame.locator(".ct-pager, .ct-page-range").count():
+            from cooper_archive import read_page
+            mark(log,'short_archive',i)
+            archived,shadow=read_page(data,'.mhtml',advance=future,isolate=future)
+            confirmed_short=(archived['short'] and shadow is None
+                and (future or (len(archived['filters'])==2 and set(archived['filters'])=={('Date',default),('Conference','')}))
+                and [[t[1] for t in g['teams']] for g in archived['games']]==ids
+                and frame.locator('div.ct-more:empty').count()==1)
+            if confirmed_short:
+                span=f"1–{len(rows)}"
+                last=True
+        name = f"COOPER-{day}-{i:02}.mhtml"
+        mark(log,'page_write',i)
+        write(folder/name,data)
+        seen.update(keys)
+        log["pages"].append(dict(file=name, rows=len(rows), positions=span,
+            sha256=hashlib.sha256(data).hexdigest(),started=start,received=received,
+            selected_date=day,terminal=last))
+        log["pages"][-1]["live"]=dict(day=day,conference="",ids=ids,rows=rows,default_date=default)
+        record(folder/"progress.json",log)
+        if single:
+            if confirmed_short:
+                log["pagination"]="single_short_table"
+            else:
+                log["warning"]="terminal_unconfirmed"
+            return len(seen)
+        if last:
+            require(len(seen)>0 and state(frame,day)==before, "unstable_terminal")
+            return len(seen)
+        mark(log,'next_page',i)
+        frame.locator(".ct-pager").get_by_role("button",name="Next",exact=True).click()
+    raise ValueError("page_limit")
+
+
+def daily(page, root, inbox, day, *, retry=0):
+    """Record a single dated attempt. The caller supplies private, isolated directories."""
+    from cooper_window import collect
+    from cooper_retry import retry_kind
+    require(type(retry) is int and 0 <= retry <= 2, "retry_limit")
+    require(day == dt.datetime.now(CT).date().isoformat(), "day_changed")
+    require(not root.resolve().is_relative_to(inbox.resolve()) and
+            not inbox.resolve().is_relative_to(root.resolve()), "separate_store_required")
+    with (root/"lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        local = root/"attempts"/day
+        require(not (root/"attempts").is_symlink() and not local.is_symlink(), "unsafe_store")
+        if retry:
+            previous = local if retry == 1 else local/"retry1"
+            old = json.loads((previous/"result.json").read_bytes())
+            require(old["day"] == day and retry_kind(old,root,dt.datetime.now(CT)), "not_retryable")
+            local = local/f"retry{retry}"
+        local.mkdir(mode=0o700,parents=True)
+        log = dict(day=day,started=now(),retry=retry,status="incomplete",pages=[],authority="diagnostic only")
+        if retry:
+            log['prior_sha256']=hashlib.sha256((previous/'result.json').read_bytes()).hexdigest()
+        phase = "table"
+        try:
+            require(page.url.split("?")[0].rstrip("/")==URL,"unexpected_redirect")
+            log["games"]=collect(page,day,local,log)
+            require(dt.datetime.now(CT).date().isoformat()==day,"date_changed")
+            phase="delivery"
+            require(inbox.is_dir(),"inbox_unavailable")
+            dest=inbox/(day+"-"+uuid.uuid4().hex[:10])
+            log["destination"]=dest.name
+            dest.mkdir(mode=0o700)
+            for item in log["pages"]:
+                data=(local/item["file"]).read_bytes()
+                require(hashlib.sha256(data).hexdigest()==item["sha256"],"local_change")
+                write(dest/item["file"],data)
+            log.update(status="review_unconfirmed" if "warning" in log else "saved_locally",finished=now(),session=dest.name)
+            record(dest/"manifest.json",log)
+            return log
+        except Exception as exc:
+            log.update(status="needs_review",reason=safe_reason(exc),finished=now())
+            if phase=="delivery" and isinstance(exc,OSError):
+                log["reason"]="delivery_interruption"
+            if 'future' not in log:
+                finish_trace(log,"failed",log['reason'])
+                log['window_error']=log['reason']
+            raise
+        finally:
+            record(local/"result.json",log)
