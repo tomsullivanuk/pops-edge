@@ -47,12 +47,13 @@ class Config:
     mlb: Path
     state: Path
     port: int
+    ncaa: Path | None = None
 
     @classmethod
     def load(cls, file):
         data = json.loads(Path(file).read_bytes(), object_pairs_hook=unique)
-        if not isinstance(data, dict) or set(data) != set(cls.__annotations__):
-            raise ValueError('Specify exactly root, inbox, comparisons, mlb, state and port')
+        if not isinstance(data, dict) or (set(data) | {"ncaa"}) != set(cls.__annotations__):
+            raise ValueError('Specify exactly root, inbox, comparisons, mlb, state and port, optionally ncaa')
         port = data.pop('port')
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError('Invalid loopback port')
@@ -68,6 +69,11 @@ class Config:
             raise ValueError('Missing NFL data directory')
         if len(set(paths.values())) != len(paths):
             raise ValueError('Use distinct configured directories')
+        if 'ncaa' in paths:
+            saved = paths['ncaa']
+            if any(saved.is_relative_to(p) or p.is_relative_to(saved)
+                   for k, p in paths.items() if k != 'ncaa'):
+                raise ValueError('Separate NCAA evidence from other directories')
         return cls(**paths, port=port)
 
 
@@ -131,6 +137,8 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
             if status == 200 and kind.startswith('text/html') and urlsplit(self.path).path in ('/', '/season'):
                 links = (b'<nav><a href="/operations">Operations</a> &middot; '
                          b'<a href="/nfl/markets">Scheduled NFL prices and closing benchmarks</a></nav>')
+                if config.ncaa is not None:
+                    links = links.replace(b'</nav>', b' &middot; <a href="/ncaa">NCAA</a></nav>')
                 data = data.replace(b'</header>', b'</header>'+links, 1)
             return super().send(status, data, kind)
 
@@ -145,6 +153,11 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
                 return
             target = urlsplit(self.path)
             try:
+                if config.ncaa is not None and target.path in ('/ncaa', '/performance/ncaa'):
+                    from ncaa_view import render
+                    query = parse_qs(target.query, keep_blank_values=True)
+                    html = render(query, performance=target.path == '/performance/ncaa', root=config.ncaa)
+                    return self.send(200, html, 'text/html; charset=utf-8')
                 if target.path == '/api/nfl/comparisons/status':
                     return self.send(200, predictions.status())
                 if target.path == '/api/nfl/sheet-quotes':
