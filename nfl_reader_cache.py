@@ -1,6 +1,10 @@
 """Disposable, content-checked NFL reader snapshot. Never an evidence store."""
+from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
+import os
+import shutil
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import RLock
@@ -41,7 +45,9 @@ class Replay(Performance):
 
 class ReaderCache:
     # One snapshot per reader, not an unbounded collection of historical versions.
-    MAX_BYTES = 512 * 1024 * 1024
+    MAX_BYTES = 2 * 1024 * 1024 * 1024
+    CHUNK_BYTES = 1024 * 1024
+    FREE_RESERVE = 512 * 1024 * 1024
 
     def __init__(self, root):
         self.root = Path(root)
@@ -51,51 +57,84 @@ class ReaderCache:
         self.engine = None
         self.reports = {}
 
-    def scan(self, retain=False):
-        for p in (self.root,):
-            if p.is_symlink():
-                raise ValueError('Aliased performance evidence is not allowed')
+    @staticmethod
+    def _signature(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _stream(self, path, destination, remaining):
+        """Hash the same chunks we copy. A growing file cannot bypass the limit."""
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags), 'rb') as source:
+            before = os.fstat(source.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError('Saved reader requires regular files')
+            if before.st_size > remaining:
+                raise ValueError('Saved reader snapshot exceeds 2 GiB disk capacity; inspect capacity')
+            if destination is not None:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256()
+            size = 0
+            with (destination.open('xb') if destination is not None else nullcontext()) as output:
+                while chunk := source.read(self.CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > remaining:
+                        raise ValueError('Saved reader snapshot exceeds 2 GiB disk capacity; inspect capacity')
+                    digest.update(chunk)
+                    if output is not None:
+                        output.write(chunk)
+            after = os.fstat(source.fileno())
+            if (size != before.st_size or self._signature(before) != self._signature(after)
+                    or self._signature(after) != self._signature(path.lstat())):
+                raise ValueError('Saved NFL data changed while reading; reopen the page')
+            return size, digest.hexdigest()
+
+    def scan(self, destination=None):
+        """Keep only file identities and sizes in memory, never the archive."""
+        if self.root.is_symlink():
+            raise ValueError('Aliased performance evidence is not allowed')
         digest = hashlib.sha256()
         files = {}
         total = 0
-        for p in sorted(self.root.rglob('*')):
-            if p.is_symlink():
+
+        def fail(error):
+            raise error
+
+        paths = []
+        if self.root.exists():
+            for folder, dirs, names in os.walk(self.root, onerror=fail):
+                if any((Path(folder)/d).is_symlink() for d in dirs):
+                    raise ValueError('Aliased performance evidence is not allowed')
+                paths.extend(Path(folder)/name for name in names)
+        for path in sorted(paths):
+            if path.is_symlink():
                 raise ValueError('Aliased performance evidence is not allowed')
-            if not p.is_file():
-                continue
-            name = str(p.relative_to(self.root))
-            # The advisory lock has no scientific content.
+            name = str(path.relative_to(self.root))
             if name == '.lock':
                 continue
-            total += p.stat().st_size
-            if total > self.MAX_BYTES:
-                raise ValueError('Saved reader snapshot exceeds 512 MiB; inspect capacity')
-            raw = p.read_bytes()
-            digest.update(base.encode([name, hashlib.sha256(raw).hexdigest()]))
-            if retain:
-                files[name] = raw
-        # Rule bytes are outside the archive and also govern replay acceptance.
-        for p in (RULE_FILE, PARTIAL_RULE_FILE, GAME_RULE_FILE, FILE_TIME_RULE_FILE):
-            digest.update(p.read_bytes())
+            target = destination/name if destination is not None else None
+            size, checksum = self._stream(path, target, self.MAX_BYTES - total)
+            digest.update(base.encode([name, checksum]))
+            files[name] = size
+            total += size
+        for path in (RULE_FILE, PARTIAL_RULE_FILE, GAME_RULE_FILE, FILE_TIME_RULE_FILE):
+            digest.update(path.read_bytes())
         return digest.hexdigest(), files
 
     def prepare(self):
-        identity, _ = self.scan()
+        identity, inventory = self.scan()
         if identity != self.identity:
             self.clear()
-            captured, files = self.scan(retain=True)
-            if identity != captured:
-                raise ValueError('Saved NFL data changed while reading; reopen the page')
             temporary = TemporaryDirectory(prefix='pops-nfl-reader-')
             try:
                 root = Path(temporary.name)
-                for name, raw in files.items():
-                    target = root/name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(raw)
+                if shutil.disk_usage(root).free < sum(inventory.values()) + self.FREE_RESERVE:
+                    raise ValueError('Insufficient temporary disk space for saved NFL snapshot')
+                captured, files = self.scan(destination=root)
+                if identity != captured or identity != self.scan()[0]:
+                    raise ValueError('Saved NFL data changed while reading; reopen the page')
+                self.engine = Replay(root) if 'activation.json' in files else None
                 self.temporary = temporary
                 self.identity = identity
-                self.engine = Replay(root) if 'activation.json' in files else None
             except Exception:
                 temporary.cleanup()
                 self.clear()
