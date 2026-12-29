@@ -4,6 +4,8 @@ import argparse
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
+import io
+import errno
 from pathlib import Path
 import re
 import sys
@@ -268,15 +270,34 @@ def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None
 
 def replay(run):
     run=Path(run)
-    manifest=json.loads((run/'complete.json').read_text())
-    saved=json.loads((run/'summary.json').read_text())
-    if digest((run/'summary.json').read_bytes())!=manifest['summary_sha256']:raise ValueError('summary digest mismatch')
+    return _replay(lambda name: (run/name).read_text(),
+                   lambda name: (run/name).read_bytes())
+
+
+def _memory_raw(files, name):
+    try:
+        return files[name]
+    except KeyError:
+        raise FileNotFoundError(errno.ENOENT, 'No such file or directory', name) from None
+
+
+def _memory_text(files, name):
+    # Match Path.read_text defaults, including locale encoding and newlines.
+    with io.TextIOWrapper(io.BytesIO(_memory_raw(files, name)), encoding=None, newline=None) as stream:
+        return stream.read()
+
+
+def _replay(read_text, read_raw):
+    """One validation kernel for filesystem and caller-owned byte readers."""
+    manifest=json.loads(read_text('complete.json'))
+    saved=json.loads(read_text('summary.json'))
+    if digest(read_raw('summary.json'))!=manifest['summary_sha256']:raise ValueError('summary digest mismatch')
     records=[]
     for i,r in enumerate(manifest['requests'],1):
         if r['sequence']!=i:raise ValueError('request sequence mismatch')
         name=f'response-{i:03d}'
-        if json.loads((run/(name+'.json')).read_text())!=r:raise ValueError('receipt mismatch')
-        raw=(run/(name+'.body')).read_bytes()
+        if json.loads(read_text(name+'.json'))!=r:raise ValueError('receipt mismatch')
+        raw=read_raw(name+'.body')
         if digest(raw)!=r['raw_sha256']:raise ValueError('raw response digest mismatch')
         if aware(r['completed_at'])<aware(r['started_at']):raise ValueError('invalid request chronology')
         if records and aware(r['started_at'])<aware(records[-1]['completed_at']):raise ValueError('overlapping requests')
