@@ -23,7 +23,7 @@ class IntegrationTests(unittest.TestCase):
         files=self.w.catalog()['files']
         return dict(forecast={'id':next(f['id'] for f in files if f['kind']=='.xlsx')},
                     activity={'id':next(f['id'] for f in files if f['kind']=='.csv')},performance_week=1)
-    def run_refresh(self,retry=False,automatic=False):
+    def run_refresh(self,retry=False,automatic=False,engine=None):
         payload=self.payload();payload['retry_missing']=retry
         if automatic:payload.pop('performance_week')
         original_schedule=app.schedule.capture;original_market=app.kalshi.capture
@@ -32,9 +32,26 @@ class IntegrationTests(unittest.TestCase):
         def market(store,start,end,**kw):
             return original_market(store,start,end,transport=self.transport,clock=self.clock)
         folder=self.w.data/'boards/board-fixture'
-        with patch.object(app,'Performance',return_value=self.engine),patch.object(app,'RefreshPerformance',side_effect=lambda *a, **kw:RefreshPerformance(self.w.data/'performance',self.clock,**kw)),patch.object(app.kalshi,'utc',self.clock),patch.object(app.schedule,'capture',side_effect=schedule),patch.object(app.kalshi,'capture',side_effect=market),patch.object(app.board,'build',return_value=(folder,{})),patch.object(app.board,'replay'),patch.object(app.threading,'Thread') as thread:
+        with patch.object(app,'Performance',return_value=self.engine),patch.object(app,'RefreshPerformance',side_effect=lambda *a, **kw:engine if engine is not None else RefreshPerformance(self.w.data/'performance',self.clock,**kw)),patch.object(app.kalshi,'utc',self.clock),patch.object(app.schedule,'capture',side_effect=schedule),patch.object(app.kalshi,'capture',side_effect=market),patch.object(app.board,'build',return_value=(folder,{})),patch.object(app.board,'replay'),patch.object(app.threading,'Thread') as thread:
             self.w.generate(payload);args=thread.call_args.kwargs['args'];self.w.run(*args)
         return self.engine.report(2026,1,self.clock())
+    def test_completed_enrollment_keeps_workbook_and_reports(self):
+        from unittest.mock import Mock, call
+        engine = Mock()
+        engine.completed_weeks.return_value = {(2026, 1), (2026, 2)}
+        engine.events.return_value = [dict(kind='import', payload=dict(season=2026, week=w))
+                                      for w in (1, 2, 3)]
+        with patch.object(self.w, 'automatic_comparison_week', return_value=None) as choose:
+            self.run_refresh(automatic=True, engine=engine)
+        engine.completed_weeks.assert_called_once_with(self.clock())
+        self.assertEqual(choose.call_args.kwargs['completed'], {(2026, 1), (2026, 2)})
+        engine.record_schedule_capture.assert_called_once()
+        self.assertEqual(engine.record_schedule_capture.call_args.args[1:], (2026, 1))
+        engine.observe_results.assert_called_once_with(2026, 3)
+        self.assertEqual(engine.save_report.call_args_list,
+                         [call(2026, w, self.clock()) for w in (1, 2, 3)])
+        self.assertEqual(self.w.status['state'], 'complete')
+
     def test_default_request_automatically_resolves_target(self):
         with patch.object(self.w,'automatic_comparison_week',return_value=1) as choose:
             report=self.run_refresh(automatic=True)
@@ -85,7 +102,7 @@ class AutomaticWeekTests(unittest.TestCase):
     def test_ordered_selection_and_unknown_does_not_skip(self):
         from unittest.mock import Mock
         with TemporaryDirectory() as tmp:
-            w=app.Workflow(tmp);e=Mock()
+            w=app.Workflow(tmp);e=Mock();e.completed_weeks.return_value=frozenset()
             e.report.side_effect=[dict(cutoff='known',frozen=True),dict(cutoff='known',frozen=False)]
             self.assertEqual(w.automatic_comparison_week(e,2026,[1,2]),2)
             self.assertEqual(e.observe_results.call_args_list[0].args,(2026,1))
@@ -96,12 +113,12 @@ class AutomaticWeekTests(unittest.TestCase):
     def test_missing_workbook_target_does_not_skip(self):
         from unittest.mock import Mock
         with TemporaryDirectory() as tmp:
-            w=app.Workflow(tmp);e=Mock();e.report.return_value=dict(cutoff='known',frozen=False)
+            w=app.Workflow(tmp);e=Mock();e.completed_weeks.return_value=frozenset();e.report.return_value=dict(cutoff='known',frozen=False)
             with self.assertRaisesRegex(ValueError,'absent'):w.automatic_comparison_week(e,2026,[2])
             self.assertEqual(e.observe_results.call_count,1)
     def test_end_of_season_has_no_new_baseline(self):
         from unittest.mock import Mock
         with TemporaryDirectory() as tmp:
-            w=app.Workflow(tmp);e=Mock();e.report.return_value=dict(cutoff='known',frozen=True)
+            w=app.Workflow(tmp);e=Mock();e.completed_weeks.return_value=frozenset();e.report.return_value=dict(cutoff='known',frozen=True)
             self.assertIsNone(w.automatic_comparison_week(e,2026,list(range(1,19))))
             self.assertEqual(e.observe_results.call_count,18)
