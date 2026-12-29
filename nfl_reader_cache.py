@@ -17,6 +17,10 @@ from nfl_forecast_time import RULE_FILE as FILE_TIME_RULE_FILE
 
 class Replay(Performance):
     """Memoize only inside a private immutable snapshot, including legacy replay."""
+    # This private snapshot already memoizes decoded events. Rewalking them to
+    # budget a second form of sharing costs more than the legacy projection.
+    PAIR_SNAPSHOT_BYTES = 0
+
     def __init__(self, root):
         self.memo = {}
         super().__init__(root)

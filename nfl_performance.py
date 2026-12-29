@@ -5,11 +5,13 @@ existing bounded NFL transports. Reports replay saved evidence without network.
 """
 from contextlib import contextmanager
 from decimal import Decimal
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import fcntl
 import io
+import sys
+from copy import deepcopy
 import json
 import nfl_forecast_import as base
 import nfl_excel_import as excel
@@ -37,6 +39,8 @@ def canonical_time(value):
 
 
 class Performance:
+    PAIR_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
     def __init__(self, root, clock=kalshi.utc):
         self.root = Path(root)
         self.clock = clock
@@ -206,6 +210,51 @@ class Performance:
                 (Path(tmp) / name).write_bytes(self.raw(key))
             yield Path(tmp)
 
+    MARKET_BUNDLE_BYTES = 64 * 1024 * 1024
+
+    @contextmanager
+    def market_bundle(self, refs):
+        """Optional bounded byte view; exceptional bundles keep host semantics."""
+        fixed = {'started.json', 'summary.json', 'complete.json'}
+        admitted = type(refs) is dict and 3 <= len(refs) <= 281
+        if admitted:
+            pairs, remainder = divmod(len(refs) - 3, 2)
+            expected = fixed | {f'response-{i:03d}.{suffix}'
+                                for i in range(1, pairs + 1)
+                                for suffix in ('json', 'body')}
+            admitted = not remainder and refs.keys() == expected
+        # Hints only select the optimization. Actual reads always hash the bytes.
+        if admitted:
+            try:
+                admitted = all(type(k) is str and len(k) == 64 and
+                               all(c in '0123456789abcdef' for c in k)
+                               for k in refs.values())
+                estimate = sys.getsizeof(refs) + sum(
+                    sys.getsizeof(name) + sys.getsizeof(b'') +
+                    (self.root / 'blobs' / key).stat().st_size
+                    for name, key in refs.items()) if admitted else 0
+                admitted = admitted and estimate <= self.MARKET_BUNDLE_BYTES
+            except OSError:
+                admitted = False
+        if admitted:
+            files = {}
+            size = sys.getsizeof(refs)
+            for name, key in refs.items():
+                raw = self.raw(key)
+                size += sys.getsizeof(name) + sys.getsizeof(raw)
+                if size > self.MARKET_BUNDLE_BYTES:
+                    files.clear()
+                    del raw
+                    admitted = False
+                    break
+                files[name] = raw
+            if admitted:
+                read_text = lambda name: kalshi._memory_text(files, name)
+                yield read_text, lambda: kalshi._replay(read_text, lambda name: kalshi._memory_raw(files, name))
+                return
+        with self.bundle(refs) as folder:
+            yield lambda name: (folder / name).read_text(), lambda: kalshi.replay(folder)
+
     def parsed(self, function, *args, **kwargs):
         """Pure decoding hook; the normal operational engine does not cache."""
         return function(*args, **kwargs)
@@ -255,15 +304,15 @@ class Performance:
                 schedule.replay(folder, parse_rows=lambda *args:self.parsed(schedule.parse,*args))
                 return dict(r, outcomes=self.parsed(sources.outcomes,raw, p['season'], p['week'], outcome_rule=outcome_rule))
         if event['kind'] == 'market':
-            with self.bundle(p['files']) as folder:
-                r = kalshi.replay(folder)
+            with self.market_bundle(p['files']) as (read_text, replay):
+                r = replay()
                 if not instant(r['run_started_at']) <= instant(r['run_completed_at']) <= instant(event['at']):
                     raise ValueError('Market chronology mismatch')
-                records = json.loads((folder / 'complete.json').read_text())['requests']
+                records = json.loads(read_text('complete.json'))['requests']
                 markets = []
                 for rec in records:
                     if rec['purpose'] == 'catalog' and rec['status'] == 200 and not rec['error']:
-                        markets.extend(json.loads((folder / f"response-{rec['sequence']:03d}.body").read_text())['markets'])
+                        markets.extend(json.loads(read_text(f"response-{rec['sequence']:03d}.body"))['markets'])
                 return dict(r, markets=markets)
         return p
 
@@ -398,6 +447,62 @@ class Performance:
             raise ValueError('Analysis boundary is in the future')
         if at < instant(self.activation['effective_at']):
             raise ValueError('Boundary precedes activation')
+        inputs = self._report_inputs(season, week, at, source_boundary, outcome_rule)
+        activation = deepcopy(self.activation)
+        result = self._report_projection(season, week, boundary, outcome_rule, matching_version, inputs, activation)
+        if matching_version is not None:
+            if self._pair_admitted(inputs, activation):
+                legacy = self._report_projection(season, week, boundary, outcome_rule, None, inputs, activation)
+            else:
+                # Ordinary second pass, not a restart/third preparation.
+                legacy = self.report(season, week, boundary,
+                    source_boundary=result['source_boundary'] or '', outcome_rule=outcome_rule,
+                    matching_version=None)
+            result['legacy_interpretation_id'] = legacy['report_id']
+            del legacy
+            result.pop('report_id')
+            result['report_id'] = base.digest(base.encode(result))
+        return deepcopy(result)
+
+    def _pair_admitted(self, inputs, activation):
+        """Bound sharing of already required inputs, with no extra evidence copy.
+
+        Count aliases repeatedly (conservative), stop at cap/depth/unsupported
+        values, and never classify a valid source as invalid for cache capacity.
+        """
+        remaining = self.PAIR_SNAPSHOT_BYTES
+        if type(remaining) is not int or remaining <= 0:
+            return False
+
+        def account(value, depth=0):
+            nonlocal remaining
+            if depth > 64:
+                return False
+            remaining -= sys.getsizeof(value)
+            if remaining < 0:
+                return False
+            kind = type(value)
+            if kind is dict:
+                for key, item in value.items():
+                    if not account(key, depth + 1) or not account(item, depth + 1):
+                        return False
+            elif kind in (list, tuple, set, frozenset):
+                for item in value:
+                    if not account(item, depth + 1):
+                        return False
+            elif kind is datetime:
+                remaining -= sys.getsizeof(value.tzinfo)
+            elif kind not in (str, int, float, bool, type(None)):
+                return False
+            return remaining >= 0
+
+        try:
+            return account(inputs) and account(activation)
+        except RecursionError:
+            # Accounting is optional. Actual parser/projection errors are not.
+            return False
+
+    def _report_inputs(self, season, week, at, source_boundary, outcome_rule):
         all_events = self.events()
         if source_boundary == '':
             all_events = []
@@ -409,12 +514,20 @@ class Performance:
         events = [e for e in all_events if instant(e['at']) <= at]
         # Validate sources even when not selected; never trust persisted derivations.
         values = {e['id']: self.decode(e, outcome_rule=outcome_rule) for e in events}
+        cohort = self.validate_starting_cohort() if (season, week) == (2026, 1) else None
+        return events, values, cohort
+
+    def _report_projection(self, season, week, boundary, outcome_rule, matching_version, inputs, activation):
+        """Derive one matching interpretation from caller-owned validated inputs."""
+        events, values, cohort = inputs
+        at = instant(boundary)
+        # Week 1 adds a synthetic seed locally, never to the shared input map.
+        values = dict(values)
         scoped = [e for e in events if e['payload'].get('season') == season and e['payload'].get('week') == week]
         schedules = [e for e in scoped if e['kind'] == 'schedule' and not values[e['id']].get('error')]
-        cohort = self.validate_starting_cohort() if (season, week) == (2026, 1) else None
-        if cohort and instant(self.activation['effective_at']) <= at:
-            eid = base.digest(base.encode(self.activation))
-            seed = dict(id=eid, at=self.activation['effective_at'])
+        if cohort and instant(activation['effective_at']) <= at:
+            eid = base.digest(base.encode(activation))
+            seed = dict(id=eid, at=activation['effective_at'])
             values[eid] = dict(cohort['receipt'], outcomes=cohort['outcomes'])
             schedules = [seed] + schedules
         transition = next((e for e in events if e['kind'] == 'game-cutoff-activation'), None)
@@ -484,7 +597,7 @@ class Performance:
         means = {k: str(sum(D(r[k]) for r in scored)/len(scored)) if scored else None
                  for k in ('elway_error', 'kalshi_error', 'difference')}
         coverage = {s: sum(r['state'] == s for r in rows) for s in sorted({r['state'] for r in rows})}
-        result = dict(schema=SCHEMA, protocol=PROTOCOL, activation=self.activation, season=season, week=week,
+        result = dict(schema=SCHEMA, protocol=PROTOCOL, activation=activation, season=season, week=week,
             boundary=boundary, source_boundary=events[-1]['id'] if events else None,
             cutoff=effective_cutoff.isoformat() if effective_cutoff else None,
             frozen=bool(effective_cutoff and at >= effective_cutoff), population=len(rows), paired_games=len(scored),
@@ -503,17 +616,11 @@ class Performance:
         if cohort:
             result['starting_cohort'] = dict(label='Partial Week 1 — 14 of 16 games',
                 included_game_ids=sorted(cohort['included']), eligible_population=14,
-                official_population=16, fixed_at=self.activation['effective_at'])
+                official_population=16, fixed_at=activation['effective_at'])
         if outcome_rule != sources.LEGACY_OUTCOME_RULE:
             result['outcome_rule'] = outcome_rule
         if matching_version is not None:
             result['matching_version'] = matching_version
-            # Pin the same evidence prefix even if acquisition appends concurrently.
-            # This identifies the legacy interpretation, not a claim it was published.
-            legacy = self.report(season, week, boundary,
-                source_boundary=result['source_boundary'] or '', outcome_rule=outcome_rule,
-                matching_version=None)
-            result['legacy_interpretation_id'] = legacy['report_id']
         result['report_id'] = base.digest(base.encode(result))
         return result
 
