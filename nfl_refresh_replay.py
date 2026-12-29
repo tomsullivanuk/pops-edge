@@ -22,10 +22,12 @@ class RefreshPerformance(Performance):
     MAX_BYTES = 32 * 1024 * 1024
     MAX_ENTRIES = 2048
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, schedule_cache_data=None, **kwargs):
         self._parses = OrderedDict()
         self.retained_bytes = 0
         super().__init__(*args, **kwargs)
+        from nfl_schedule_parse_cache import optional_cache
+        self.schedule_cache = optional_cache(schedule_cache_data, self.root)
 
     def parsed(self, function, *args, **kwargs):
         # Callers still reread and hash blobs, validate receipts/event history,
@@ -38,6 +40,10 @@ class RefreshPerformance(Performance):
             return deepcopy(value)
         value = function(*args, **kwargs)
         size = retained_size(key) + retained_size(value) + 256
+        # Repeated full scans otherwise evict the same history on every pass.
+        if self.schedule_cache is not None and (self.retained_bytes + size > self.MAX_BYTES
+                                                or len(self._parses) >= self.MAX_ENTRIES):
+            return value
         if size <= self.MAX_BYTES and self.MAX_ENTRIES > 0:
             while self._parses and (self.retained_bytes + size > self.MAX_BYTES
                                     or len(self._parses) >= self.MAX_ENTRIES):

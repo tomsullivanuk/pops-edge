@@ -47,3 +47,6 @@ artifacts/pr19b_feasibility_2026/
 secrets/
 credentials/
 config.local.py
+
+derived-cache/
+cache-control/
