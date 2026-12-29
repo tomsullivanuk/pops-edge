@@ -32,7 +32,7 @@ class IntegrationTests(unittest.TestCase):
         def market(store,start,end,**kw):
             return original_market(store,start,end,transport=self.transport,clock=self.clock)
         folder=self.w.data/'boards/board-fixture'
-        with patch.object(app,'Performance',return_value=self.engine),patch.object(app,'RefreshPerformance',side_effect=lambda *a:RefreshPerformance(self.w.data/'performance',self.clock)),patch.object(app.kalshi,'utc',self.clock),patch.object(app.schedule,'capture',side_effect=schedule),patch.object(app.kalshi,'capture',side_effect=market),patch.object(app.board,'build',return_value=(folder,{})),patch.object(app.board,'replay'),patch.object(app.threading,'Thread') as thread:
+        with patch.object(app,'Performance',return_value=self.engine),patch.object(app,'RefreshPerformance',side_effect=lambda *a, **kw:RefreshPerformance(self.w.data/'performance',self.clock,**kw)),patch.object(app.kalshi,'utc',self.clock),patch.object(app.schedule,'capture',side_effect=schedule),patch.object(app.kalshi,'capture',side_effect=market),patch.object(app.board,'build',return_value=(folder,{})),patch.object(app.board,'replay'),patch.object(app.threading,'Thread') as thread:
             self.w.generate(payload);args=thread.call_args.kwargs['args'];self.w.run(*args)
         return self.engine.report(2026,1,self.clock())
     def test_default_request_automatically_resolves_target(self):

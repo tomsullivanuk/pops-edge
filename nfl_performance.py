@@ -39,6 +39,7 @@ def canonical_time(value):
 
 
 class Performance:
+    schedule_cache = None
     PAIR_SNAPSHOT_BYTES = 64 * 1024 * 1024
 
     def __init__(self, root, clock=kalshi.utc):
@@ -336,7 +337,8 @@ class Performance:
 
         def parse_rows(source, season, week):
             nonlocal games
-            rows, games = self.parsed(sources.schedule_inputs, source, season, week)
+            parser = self.schedule_cache.parse if self.schedule_cache else sources.schedule_inputs
+            rows, games = self.parsed(parser, source, season, week)
             return rows
 
         schedule.replay_bytes(metadata, raw, read_started=lambda: files['started.json'],

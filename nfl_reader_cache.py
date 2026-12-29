@@ -53,8 +53,9 @@ class ReaderCache:
     CHUNK_BYTES = 1024 * 1024
     FREE_RESERVE = 512 * 1024 * 1024
 
-    def __init__(self, root):
+    def __init__(self, root, *, schedule_cache_data=None):
         self.root = Path(root)
+        self.schedule_cache_data = schedule_cache_data
         self.lock = RLock()
         self.identity = None
         self.temporary = None
@@ -137,6 +138,9 @@ class ReaderCache:
                 if identity != captured or identity != self.scan()[0]:
                     raise ValueError('Saved NFL data changed while reading; reopen the page')
                 self.engine = Replay(root) if 'activation.json' in files else None
+                if self.engine and self.schedule_cache_data is not None:
+                    from nfl_schedule_parse_cache import optional_cache
+                    self.engine.schedule_cache = optional_cache(self.schedule_cache_data, self.root)
                 self.temporary = temporary
                 self.identity = identity
             except Exception:

@@ -134,9 +134,9 @@ def page(sport, body, area='performance'):
 
 
 class NFLReader:
-    def __init__(self, root):
+    def __init__(self, root, *, schedule_cache_data=None):
         self.root = Path(root).absolute()
-        self.cache = ReaderCache(self.root)
+        self.cache = ReaderCache(self.root, schedule_cache_data=schedule_cache_data)
         self._engine = None
 
     def catalog(self):

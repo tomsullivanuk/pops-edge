@@ -87,7 +87,7 @@ class Workflow:
         return None
 
     def capture_performance(self,raw,name,season,week,retry=False,file_time=None,engine=None):
-        engine=engine if engine is not None else RefreshPerformance(self.data/'performance')
+        engine=engine if engine is not None else RefreshPerformance(self.data/'performance', schedule_cache_data=self.data)
         self.performance_status=dict(state='running',message=f'Capturing the Week {week} comparison…')
         event=engine.refresh(raw,name,season,week,retry=retry,**({'file_time':file_time} if file_time else {}))
         if event['kind']=='rejected':raise ValueError(event['payload']['error'])
@@ -297,7 +297,7 @@ class Workflow:
             engine=None;performance_errors=[]
             if performance_week is not None:
                 try:
-                    engine=RefreshPerformance(self.data/'performance')
+                    engine=RefreshPerformance(self.data/'performance', schedule_cache_data=self.data)
                     if performance_week=='auto':
                         performance_week=self.automatic_comparison_week(engine,season,candidate['weeks'])
                     if performance_week is not None:
