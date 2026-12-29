@@ -9,6 +9,10 @@ import secrets
 from urllib.parse import parse_qs, urlsplit
 
 import nfl_refresh
+import nfl_live
+import nfl_periodic_view
+import nfl_predictions
+import nfl_season_board
 from performance_reader import safe_path, MLBReader, NFLReader
 from saved_collection import SavedCollection
 from upload_inbox import Workflow, stage_legacy
@@ -69,6 +73,9 @@ class Config:
 
 def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
     workflow = Workflow(config.root, config.comparisons, config.inbox)
+    predictions = nfl_predictions.Predictions(workflow.data, config.comparisons)
+    predictions.guard = workflow.lock
+    pages = {}
     mlb = MLBReader(config.mlb)
     collection = SavedCollection(config.mlb)
     if (cache or enable_nfl) and any(config.state.is_relative_to(path) or path.is_relative_to(config.state) for path in
@@ -80,6 +87,7 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
     enabled = dict(actions or {})
     if enable_nfl:
         enabled.update({
+            '/api/nfl/comparisons/refresh': predictions.start,
             '/api/prepare-inputs': workflow.prepare_inputs,
             UPLOAD: lambda payload: stage_legacy(workflow, config.state, payload),
             '/api/generate': workflow.generate,
@@ -114,6 +122,16 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
                 # Initial navigation and window focus may inspect but never hydrate files.
                 data = data.replace(b"await api('/api/prepare-inputs',{retry})",
                                     b"(retry ? await api('/api/prepare-inputs',{retry}) : await api('/api/state'))")
+                if '/api/nfl/comparisons/refresh' in enabled:
+                    marker = b'<div id="performanceControls"'
+                    data = data.replace(marker, nfl_predictions.COMPARE_HTML.encode()+marker, 1)
+                    data = data.replace(b'</body>', nfl_predictions.COMPARE_JS.encode()+b'</body>')
+                else:
+                    data = data.replace(b'</header>', b'</header><p>Saved reader. NFL actions disabled.</p>', 1)
+            if status == 200 and kind.startswith('text/html') and urlsplit(self.path).path in ('/', '/season'):
+                links = (b'<nav><a href="/operations">Operations</a> &middot; '
+                         b'<a href="/nfl/markets">Scheduled NFL prices and closing benchmarks</a></nav>')
+                data = data.replace(b'</header>', b'</header>'+links, 1)
             return super().send(status, data, kind)
 
         def do_GET(self):
@@ -127,6 +145,24 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
                 return
             target = urlsplit(self.path)
             try:
+                if target.path == '/api/nfl/comparisons/status':
+                    return self.send(200, predictions.status())
+                if target.path == '/api/nfl/sheet-quotes':
+                    query = parse_qs(target.query, keep_blank_values=True)
+                    if set(query) != {'page'} or len(query['page']) != 1:
+                        raise ValueError('Select one saved page')
+                    return self.send(200, nfl_live.feed(workflow.data, query['page'][0], pages))
+                if target.path == '/season':
+                    folders = nfl_predictions.folders(workflow.data, config.comparisons)
+                    view = nfl_season_board.assemble(workflow.data, folders, workflow.candidate,
+                                                     additional_schedule_root=config.comparisons)
+                    html = nfl_live.bind(nfl_season_board.render(view), view, pages)
+                    html = html.replace('</body>', '<script src="/navigation-state.js"></script></body>')
+                    return self.send(200, html.encode(), 'text/html; charset=utf-8')
+                if target.path == '/operations':
+                    return self.send(200, nfl_periodic_view.operations(workflow.data), 'text/html; charset=utf-8')
+                if target.path == '/nfl/markets':
+                    return self.send(200, nfl_periodic_view.market_page(workflow.data), 'text/html; charset=utf-8')
                 if target.path == '/performance/mlb':
                     query = parse_qs(target.query, keep_blank_values=True)
                     return self.send(200, mlb.render(query, saved_collection=collection), 'text/html; charset=utf-8')
@@ -135,8 +171,11 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
                 match = re.fullmatch(r'/performance/mlb/update/evidence/([0-9a-f]{32})/collection[.]json', target.path)
                 if match:
                     return self.send(200, collection.download(match[1]), 'application/octet-stream')
-            except (ValueError, OSError, KeyError, TypeError):
-                return self.send(400, {'error': 'Saved collection unavailable'})
+            except nfl_live.BAD:
+                if target.path == '/nfl/markets':
+                    return self.send(503, b'<p>Scheduled prices unavailable. <a href="/operations">Check Operations</a>.</p>',
+                                     'text/html; charset=utf-8')
+                return self.send(400, {'error': 'Saved data unavailable or invalid'})
             return super().do_GET()
 
         def do_POST(self):

@@ -50,3 +50,22 @@ Downloads/NFL directory under root. It stages a file there with an append-only
 receipt in state and cannot replace the automatic inbox or initiate import.
 A workbook requires its own publication timestamp. Refresh and accounting
 share the comparisons writer lock. An unfinished refresh remains visible.
+
+## Comparison and operations routes
+
+- GET /season uses verified weekly boards from both stores, with original
+  capture chronology. Activity overlays cannot displace the original quote at
+  the same instant. Only completed comparison attempts select extra boards.
+- GET /api/nfl/sheet-quotes?page=… reads local scheduled observations. A page
+  handle expires after eviction from the 64-page in-process cache. The overlay
+  checks schedule identity, receipt chronology, response hashes, market matching
+  and book values. It never updates reports or triggers acquisition.
+- GET /api/nfl/comparisons/status exposes saved or interrupted attempts.
+  POST /api/nfl/comparisons/refresh requires the explicit NFL action flag,
+  all local guards and a single integer week from 1 through 18. It shares
+  the writer lock and writes only comparison artifacts. No Performance import.
+- GET /nfl/markets displays scheduled market snapshots and closing benchmarks.
+  GET /operations reads retained NFL job receipts on demand. Missing data
+  stays unavailable. These views do not run a scheduler, verify live service
+  health or grant recovery authority. The operational dashboard for other
+  sports, notifications, monitoring and recovery remain separate work.
