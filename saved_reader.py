@@ -77,7 +77,7 @@ class Config:
         return cls(**paths, port=port)
 
 
-def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
+def make_handler(config, *, actions=None, enable_nfl=False, cache=False, operations=False):
     workflow = Workflow(config.root, config.comparisons, config.inbox)
     predictions = nfl_predictions.Predictions(workflow.data, config.comparisons)
     predictions.guard = workflow.lock
@@ -91,6 +91,15 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
     token = secrets.token_hex(32)
     parent = nfl_refresh.handler(workflow, token, config.mlb, None, nfl_reader=reader)
     enabled = dict(actions or {})
+    ops = None
+    if operations:
+        from reader_operations import Operations
+        if enable_nfl:
+            raise ValueError('Offline Operations requires NFL actions disabled')
+        if '/api/operations/recovery' in enabled:
+            raise ValueError('Recovery already bound')
+        ops = Operations(config, workflow, reader)
+        enabled['/api/operations/recovery'] = ops.recovery.switch
     if enable_nfl:
         enabled.update({
             '/api/nfl/comparisons/refresh': predictions.start,
@@ -173,7 +182,8 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
                     html = html.replace('</body>', '<script src="/navigation-state.js"></script></body>')
                     return self.send(200, html.encode(), 'text/html; charset=utf-8')
                 if target.path == '/operations':
-                    return self.send(200, nfl_periodic_view.operations(workflow.data), 'text/html; charset=utf-8')
+                    body = ops.render(token) if ops else nfl_periodic_view.operations(workflow.data)
+                    return self.send(200, body, 'text/html; charset=utf-8')
                 if target.path == '/nfl/markets':
                     return self.send(200, nfl_periodic_view.market_page(workflow.data), 'text/html; charset=utf-8')
                 if target.path == '/performance/mlb':
@@ -219,6 +229,7 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False):
 
         do_PUT = do_PATCH = do_DELETE = unsupported
 
+    Handler.ops = ops
     Handler.reader = reader
     Handler.workflow = workflow
     return Handler
@@ -232,8 +243,8 @@ class ReaderServer(ThreadingHTTPServer):
         self.RequestHandlerClass.reader.cache.clear()
 
 
-def server(config, *, enable_nfl=False, cache=False):
-    return ReaderServer((HOST, config.port), make_handler(config, enable_nfl=enable_nfl, cache=cache))
+def server(config, *, enable_nfl=False, cache=False, operations=False):
+    return ReaderServer((HOST, config.port), make_handler(config, enable_nfl=enable_nfl, cache=cache, operations=operations))
 
 
 def main():
@@ -241,8 +252,17 @@ def main():
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--enable-nfl-actions', action='store_true')
     parser.add_argument('--schedule-cache', action='store_true')
+    parser.add_argument('--offline-operations', action='store_true',
+                        help='Private dashboard and one startup read. No scheduler.')
     args = parser.parse_args()
-    with server(Config.load(args.config), enable_nfl=args.enable_nfl_actions, cache=args.schedule_cache) as http:
+    if args.offline_operations and args.enable_nfl_actions:
+        parser.error('Offline Operations requires NFL actions disabled')
+    with server(Config.load(args.config), enable_nfl=args.enable_nfl_actions, cache=args.schedule_cache,
+                operations=args.offline_operations) as http:
+        if args.offline_operations:
+            ops = http.RequestHandlerClass.ops
+            ops.startup()
+            ops.preload.step()
         print(f'http://{HOST}:{http.server_port}/', flush=True)
         try:
             http.serve_forever()
