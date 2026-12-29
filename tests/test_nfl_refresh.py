@@ -90,6 +90,8 @@ class WorkflowTests(unittest.TestCase):
             with patch.object(app.excel,'prepare',side_effect=prepare),patch.object(app.excel,'validate_automatically',return_value=Path(d)/'validated'),patch.object(app.schedule,'capture',return_value=(Path(d),schedule)) as schedules,patch.object(app.kalshi,'capture',return_value=(Path(d),{'state':'complete'})) as capture,patch.object(app.board,'build',return_value=(result,dict(ranked_games=1,scheduled_games=2))),patch.object(app.board,'replay'):
                 w.run(*args)
                 self.assertEqual([c.args[2] for c in schedules.call_args_list],[1,2]);self.assertEqual(capture.call_count,2)
+                first, second = capture.call_args_list
+                self.assertIs(first.kwargs['discovery'], second.kwargs['discovery'])
                 self.assertEqual(capture.call_args.args[1:],('2026-09-10','2026-09-14'))
             self.assertEqual(w.status['state'],'complete');self.assertEqual(set(w.boards),{'2026-1','2026-2'})
 

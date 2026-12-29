@@ -168,6 +168,19 @@ class NFLBoardTests(unittest.TestCase):
             capture,_=k.capture(root/'kalshi','2026-09-09','2026-09-14',transport,lambda:AT)
             with patch.object(k,'utc',return_value=AT):folder,data=b.build(root/'boards',verified,root/'forecasts',sched,capture)
             self.assertEqual(data,b.replay(folder));self.assertEqual(data['ranked_games'],1)
+            discovery = {}
+            for _ in range(2):
+                shared, _ = k.capture(root/'kalshi','2026-09-09','2026-09-14',
+                                      transport, lambda:AT, discovery=discovery)
+            with patch.object(k, 'utc', return_value=AT):
+                copied, result = b.build(root/'boards', verified, root/'forecasts', sched, shared)
+            self.assertEqual(result, b.replay(copied))
+            self.assertEqual(result['games'], data['games'])
+            marker = copied/'inputs/kalshi/shared-discovery.json'
+            self.assertEqual(marker.read_bytes(), (shared/'shared-discovery.json').read_bytes())
+            marker.write_bytes(b'{}')
+            with self.assertRaises(ValueError):
+                b.replay(copied)
             activity=root/'activity.csv'
             activity.write_text('type,Market_Ticker,Direction,Price_In_Cents,Amount_In_Dollars,Fee_In_Dollars,Original_Date\nTrade,KXNFLGAME-26SEP09NESEA-NE,No,38,15.7,0.25,2026-09-09T15:30:00Z\n')
             with patch.object(k,'utc',return_value='2026-09-09T16:00:00Z'):

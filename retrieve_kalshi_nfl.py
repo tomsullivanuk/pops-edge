@@ -12,6 +12,7 @@ import sys
 from urllib.parse import quote
 import uuid
 import requests
+import kalshi_client
 from nfl_forecast_import import digest, encode, write_once
 
 BASE = 'https://external-api.kalshi.com/trade-api/v2'
@@ -45,15 +46,11 @@ def public_get(route, params):
     """No netrc, credential lookup, cookies across calls, or redirects."""
     if not (route == '/series/'+SERIES or route == '/markets' or re.fullmatch(r'/markets/KXNFLGAME-[A-Z0-9-]+/orderbook',route)):
         raise ValueError('route is outside public NFL retrieval scope')
-    with requests.Session() as session:
-        session.trust_env = False
-        with session.get(BASE+route, params=params, timeout=15, allow_redirects=False, stream=True) as response:
-            raw = bytearray()
-            for part in response.iter_content(65536):
-                raw.extend(part)
-                if len(raw)>MAX_BYTES:
-                    raise ValueError('Response exceeds eight-megabyte bound')
-            return response.status_code, bytes(raw)
+    from urllib.parse import urlencode
+    url=BASE+route+('?'+urlencode(params) if params else '')
+    status,raw,_=kalshi_client.get('NFL',url,timeout=15,limit=MAX_BYTES)
+    if len(raw)>MAX_BYTES:raise ValueError('Response exceeds eight-megabyte bound')
+    return status,raw
 
 
 def payload(record):
@@ -213,11 +210,19 @@ def derive(records,start,end):
                 fee_calculation='not implemented; metadata preserved only')
 
 
-def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None):
+def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None,discovery=None):
     window(start,end)
     run=Path(store)/('run-'+uuid.uuid4().hex)
     run.mkdir(parents=True,exist_ok=False)
-    started=clock()
+    opened=clock()
+    # All weekly slices retain the original discovery timestamps and bytes.
+    # Only successful catalog chains may be shared. Books are always fresh.
+    shared=discovery.get('records') if discovery is not None else None
+    if shared and (aware(opened) < aware(shared[-1]['completed_at'])
+                   or not 0 <= (aware(opened)-aware(shared[0]['started_at'])).total_seconds() <= 60):
+        discovery.clear()
+        shared=None
+    started=shared[0]['started_at'] if shared else opened
     write_once(run/'started.json',encode(dict(schema=VERSION,started_at=started,start_date=start,end_date=end)))
     records=[]
     def get(purpose,route,params,ticker=None):
@@ -226,7 +231,8 @@ def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None
         record=dict(sequence=len(records)+1,purpose=purpose,route=route,params=params,started_at=at,ticker=ticker,status=None,error=None)
         raw=b''
         try:
-            status,raw=transport(route,params)
+            with kalshi_client.capture_scope(run.name):
+                status,raw=transport(route,params)
             if not isinstance(raw,bytes) or len(raw)>MAX_BYTES:raise ValueError('invalid/oversized response')
             record['status']=status
         except (requests.RequestException,OSError,ValueError) as exc:
@@ -241,9 +247,19 @@ def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None
         return payload(record)
     failure=None
     try:
-        get('series','/series/'+SERIES,{})
+        if shared:
+            for r in shared:
+                name=f"response-{r['sequence']:03d}"
+                receipt={key:value for key,value in r.items() if key!='raw'}
+                write_once(run/(name+'.body'),r['raw'])
+                write_once(run/(name+'.json'),encode(receipt))
+                records.append(r)
+            write_once(run/'shared-discovery.json',encode(dict(source=discovery['source'],
+                       opened_at=opened, reused=len(shared))))
+        else:
+            get('series','/series/'+SERIES,{})
         cursor='';seen=set()
-        for _ in range(MAX_PAGES):
+        for _ in range(0 if shared else MAX_PAGES):
             params=dict(series_ticker=SERIES,status='open',limit=1000)
             if cursor:params['cursor']=cursor
             data=get('catalog','/markets',params)
@@ -252,6 +268,7 @@ def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None
             if not cursor:break
             seen.add(cursor)
         _,markets=catalog(records)
+        discovery_count = len(records)
         chosen,_=selected(markets,*window(start,end))
         for market,_,_ in chosen:
             if include_market is not None and not include_market(market):
@@ -262,9 +279,16 @@ def capture(store,start,end,transport=public_get,clock=utc,*,include_market=None
     summary=derive(records,start,end)
     if failure:summary.update(state='failed',issue=failure)
     summary.update(schema=VERSION,start_date=start,end_date=end,run_started_at=started,run_completed_at=clock(),request_count=len(records))
+    if shared:
+        summary.update(discovery_source=discovery['source'],slice_opened_at=opened,
+                       shared_requests=len(shared),request_count=len(records)-len(shared))
     write_once(run/'summary.json',encode(summary))
     manifest=dict(summary_sha256=digest(encode(summary)),requests=[{k:v for k,v in r.items() if k!='raw'} for r in records])
+    if shared:
+        manifest['discovery_sha256'] = digest((run/'shared-discovery.json').read_bytes())
     write_once(run/'complete.json',encode(manifest))
+    if discovery is not None and not shared and summary['state'] == 'complete':
+        discovery.update(source=run.name, records=tuple(records[:discovery_count]))
     return run,summary
 
 
@@ -287,6 +311,33 @@ def _memory_text(files, name):
         return stream.read()
 
 
+def _verify_discovery(read_raw, manifest, saved, records):
+    fields = {'discovery_source', 'slice_opened_at', 'shared_requests'}
+    if not fields.intersection(saved) and 'discovery_sha256' not in manifest:
+        return
+    count = saved.get('shared_requests')
+    if (not fields.issubset(saved) or type(count) is not int or not 2 <= count <= len(records)
+            or not re.fullmatch(r'run-[0-9a-f]{32}', saved['discovery_source'])
+            or saved.get('request_count') != len(records) - count
+            or any(r['purpose'] != 'catalog' for r in records[1:count])
+            or any(r['purpose'] != 'book' for r in records[count:])):
+        raise ValueError('invalid discovery scope')
+    catalog(records[:count])
+    opened = aware(saved['slice_opened_at'])
+    first = aware(records[0]['started_at'])
+    if (first != aware(saved['run_started_at']) or not 0 <= (opened-first).total_seconds() <= 60
+            or not aware(records[count-1]['completed_at']) <= opened <= aware(saved['run_completed_at'])
+            or any(aware(r['started_at']) < opened or aware(r['completed_at']) > aware(saved['run_completed_at'])
+                   for r in records[count:])):
+        raise ValueError('invalid discovery chronology')
+    # Older board copies retained the shared summary without a sidecar.
+    if 'discovery_sha256' in manifest:
+        raw = read_raw('shared-discovery.json')
+        expected = dict(source=saved['discovery_source'], opened_at=saved['slice_opened_at'], reused=count)
+        if digest(raw) != manifest['discovery_sha256'] or json.loads(raw) != expected:
+            raise ValueError('discovery receipt mismatch')
+
+
 def _replay(read_text, read_raw):
     """One validation kernel for filesystem and caller-owned byte readers."""
     manifest=json.loads(read_text('complete.json'))
@@ -302,6 +353,7 @@ def _replay(read_text, read_raw):
         if aware(r['completed_at'])<aware(r['started_at']):raise ValueError('invalid request chronology')
         if records and aware(r['started_at'])<aware(records[-1]['completed_at']):raise ValueError('overlapping requests')
         records.append({**r,'raw':raw})
+    _verify_discovery(read_raw, manifest, saved, records)
     derived=derive(records,saved['start_date'],saved['end_date'])
     # Failed acquisition status is operational; never promotes partial material.
     for key,value in derived.items():
