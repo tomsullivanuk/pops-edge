@@ -1,0 +1,14 @@
+{
+ "2026-12-29": {
+  "parent":"a56c7065cfdd2658d5135d9972875d75265b0dd618834fc11cf5c400eddf3c6b",
+  "pages":"f815f4975c9174a98088b91f748f26b10de7ae474d38653ebec1e0240e13442e",
+  "count":78,
+  "rejected":[{"page":1,"row":18,"position":18,"reason":"probability_total"},{"page":3,"row":22,"position":72,"reason":"incompatible_bounds"}]
+ },
+ "2026-12-30": {
+  "parent":"a56c7065cfdd2658d5135d9972875d75265b0dd618834fc11cf5c400eddf3c6b",
+  "pages":"8cc055c6cb5a40ff00dbf4ac6e718c29fef9625abca37c83ea917a4c9eb9a397",
+  "count":50,
+  "rejected":[{"page":1,"row":21,"position":21,"reason":"probability_total"}]
+ }
+}
