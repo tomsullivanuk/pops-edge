@@ -81,3 +81,18 @@ unmatched schedule event in coverage_gaps with reason no_cooper_matchup.
 A gap supplies no forecast. Preserve the prior proof shape for exact slates.
 Historical exceptions without live selection proof still require an exact
 slate. A missing page, ambiguous matchup or unverified schedule fails proof.
+
+### Game-day percentages
+
+Use the archive decimal check before deriving estimates. Each numeric side
+must lie in [0, 100] percent. Accept totals within 0.1 percentage point of
+100, including both endpoints. Display the published values. For valid
+rounded totals use 100 times each side divided by the published total for
+gaps, picks and scoring. Exact totals keep their original values. The Brier
+input is the second team's share on the unit interval. Ties make no pick.
+
+Bounds remain nonnumeric. Keep a probability-invalid row in coverage with
+its position, identity and reason, without a point forecast, comparison or
+score. Preserve the raw cells and the first receipt. This exception cannot
+admit an unverified archive, identity, date or incomplete table. Capture
+and advance forecasts retain their existing rules.

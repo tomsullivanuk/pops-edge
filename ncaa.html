@@ -74,7 +74,7 @@ const S=__SLATE__,D=S.rows;
 const $=id=>document.getElementById(id),paths={sheet:'M3 4h18v16H3zM3 9h18M3 14h18M10 9v11',chart:'M4 20V10M11 20V4M18 20v-7',file:'M5 3h10l4 4v14H5zM14 3v6h5M8 13h8M8 17h6',date:'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4',search:'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',down:'M6 9l6 6 6-6',clock:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0M12 6v6l4 2'};
 function icon(k){return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'}
 
-D.forEach((g,i)=>{g.idn=i;g.pre=g.status==='pre';g.y=g.bid==null?null:(g.bid+g.ask)/2;g.gap=g.y==null||!g.p?null:+(g.p[0]+g.y-100).toFixed(2);g.time=!g.tip?'—':(+g.tip.slice(0,2)%12||12)+g.tip.slice(2,5)+(+g.tip.slice(0,2)<12?' AM':' PM')})
+D.forEach((g,i)=>{g.idn=i;g.pre=g.status==='pre';g.y=g.bid==null?null:(g.bid+g.ask)/2;g.gap=g.y==null||!g.p?null:+((g.normalized||g.p)[0]+g.y-100).toFixed(2);g.time=!g.tip?'—':(+g.tip.slice(0,2)%12||12)+g.tip.slice(2,5)+(+g.tip.slice(0,2)<12?' AM':' PM')})
 const fmt=n=>(n>0?'+':n<0?'−':'')+Math.abs(n).toFixed(1),tabs=['Bet Sheet','Performance','Imports'],icons=['sheet','chart','file'];
 
 let conf='';
@@ -162,25 +162,25 @@ $('body').innerHTML=stats([['Games on slate',D.length,'COOPER'],['Pregame at imp
 <label class=search>${icon('search')}<input id=find type=search placeholder="Search teams" aria-label="Search teams" oninput="q=this.value;draw()"></label>
 <select id="conference" aria-label="Conference of either team" title="Show games involving either team in this conference" onchange="conf=this.value;draw()"><option value="">All conferences</option>${choices.map(c=>'<option>'+c+'</option>').join('')}</select>
 <select aria-label="Minimum absolute gap" id=min onchange="limit=+this.value;draw()"><option value=0>Any gap</option><option value=-1>Paired only</option><option value=2>Gap ≥ 2 pp</option><option value=5>Gap ≥ 5 pp</option><option value=10>Gap ≥ 10 pp</option></select></div><div id=list></div></section>
-<details class=hint><summary>How to read the gap</summary>Subtract Kalshi’s midpoint from COOPER’s win probability. A positive gap means COOPER gives that team a higher chance of winning. The second team’s YES bid and ask set the midpoint. The first team gets the complementary probability. Each game counts once. Gaps are in percentage points (pp), before fees. Midpoints are estimates, not executable prices.</details>`;
+<details class=hint><summary>How to read the gap</summary>COOPER percentages are displayed as published. For totals from 99.9% through 100.1%, each side’s share of the published total is used for picks, gaps and Brier scores. Bounds and invalid pairs are excluded. Subtract Kalshi’s midpoint from COOPER’s win probability. A positive gap means COOPER gives that team a higher chance of winning. The second team’s YES bid and ask set the midpoint. The first team gets the complementary probability. Each game counts once. Gaps are in percentage points (pp), before fees. Midpoints are estimates, not executable prices.</details>`;
 $('conference').value=conf;$('find').value=q;$('min').value=limit;draw()}
 function order(k){desc=k===sort?!desc:k!=='tip'&&k!=='a';sort=k;draw()}
 function draw(){
 let games=D.filter(g=>(!conf||g.leagues.includes(conf))&&(filter==='all'||(filter==='pre'?g.pre:g.status==='earlier'))&&[g.a,g.b,...g.t.slice(0,2)].join(' ').toLowerCase().replaceAll("'","").includes(q.trim().toLowerCase().replaceAll("’","").replaceAll("'",""))&&(!limit||g.y!=null&&Math.abs(g.gap)>=limit))
-const val=g=>({tip:g.tip,a:g.a,pts:g.pts[0]+g.pts[1],p:g.bounded?null:Math.max(...g.p),y:g.y==null?null:Math.max(g.y,100-g.y),gap:g.y==null?null:Math.abs(g.gap)})[sort];
+const val=g=>({tip:g.tip,a:g.a,pts:g.pts[0]+g.pts[1],p:g.bounded||g.withheld?null:Math.max(...(g.normalized||g.p)),y:g.y==null?null:Math.max(g.y,100-g.y),gap:g.y==null?null:Math.abs(g.gap)})[sort];
 games.sort((a,b)=>{let x=val(a),y=val(b);return (x==null)-(y==null)||(x!=null&&y!=null?(desc?-1:1)*(x>y?1:x<y?-1:0):0)||a.tip.localeCompare(b.tip)})
 $('list').innerHTML=`<div class=thead>${['tip','a','pts','p','y','gap'].map((k,i)=>`<button class="${i===0?'desktop':i>1?'num':''}" title="Sort by ${['tipoff','first team','sum of projected points','favorite probability','market favorite probability','absolute gap'][i]}" aria-pressed="${sort===k}" onclick="order('${k}')">${['Tipoff CT','Matchup','<span class=desktop>Proj.</span> Pts','COOPER','Kalshi','Gap (pp)'][i]}${sort===k?(desc?' ↓':' ↑'):''}</button>`).join('')}<span class=desktop></span></div>
 ${games.map(game).join('')||'<div class=empty>No games match these filters.</div>'}<div class="bottom flex"><span>${games.length} of ${D.length} games · ${games.filter(g=>g.y!=null).length} paired</span>${conf||q||limit||filter!==initial?'<button class=link onclick="conf=q=String();limit=0;filter=initial;sheet()">Reset filters</button>':'<button class=link onclick="go(2)">View imports →</button>'}</div>`}
 function game(g){
-let missing=g.y==null,why=g.bounded?'Bound':g.pre?'No quote':g.status==='unknown'?'Unverified':'Earlier',label=g.nd?'Non-DI opponent':g.neutral?'Neutral site':'',id=g.idn;
+let missing=g.y==null,why=g.withheld?'Withheld':g.bounded?'Bound':g.pre?'No quote':g.status==='unknown'?'Unverified':'Earlier',label=g.nd?'Non-DI opponent':g.neutral?'Neutral site':'',id=g.idn;
 let pair=(a,c='')=>`<div class="${c}">${a.map((s,i)=>`<div class=pair style="--color:#${g.t[i+2]}">${s}</div>`).join('')}</div>`;
 return `<div class=game><button class=row aria-expanded="${opened.has(id)}" aria-controls="d${id}" onclick="toggleGame(${id},this)"><div class="mobile time">${g.time} CT &nbsp; ${label} ${icon('down')}</div><div class=tip>${g.time}<small>${label}</small></div>
 ${pair([g.a,g.b].map((s,i)=>`<span class=abbr style="background:#${g.t[i+2]}">${g.t[i]}</span>${s}`),'team')}
-${pair(g.pts,'num')}${pair(g.p.map(x=>x+'%'),'num pwin')}${pair(missing?['—','—']:[100-g.y,g.y].map(x=>x.toFixed(1)+'%'),'num')}
+${pair(g.pts,'num')}${pair(g.withheld?['—','—']:g.published||g.p.map(x=>x+'%'),'num pwin')}${pair(missing?['—','—']:[100-g.y,g.y].map(x=>x.toFixed(1)+'%'),'num')}
 ${missing?`<span class="pill ${g.pre?'warm':''}">${why}</span>`:`<div>${[g.gap,-g.gap].map(v=>`<div class=gap><span class=axis><i style="left:${50+Math.max(-50,Math.min(0,v*5))}%;width:${Math.min(50,Math.abs(v)*5)}%;background:${v>0?'#16975c':'#d27a71'}"></i></span><span class="${v>0?'pos':'neg'}">${fmt(v)}</span></div>`).join('')}</div>`}<span class=chev>${icon('down')}</span></button>
-<div class=details id=d${id} ${opened.has(id)?'':'hidden'}><div class=grid><div><b>COOPER projection</b><p>${g.a} ${g.pts[0]} · ${g.b} ${g.pts[1]}</p><p>Spread ${g.line} · Total ${g.total}</p></div>
-<div><b>Kalshi market</b>${missing?`<p>${g.bounded?'Probability shown as a bound. Excluded from comparisons.':g.pre?'No matched two-sided Kalshi quote in this snapshot.':g.status==='unknown'?'ESPN schedule or COOPER matchup unverified.':'The game was already underway, final or past scheduled tipoff.'}</p>`:`<p>${g.b} YES · ${g.bid}¢ bid / ${g.ask}¢ ask</p><p>Midpoint ${g.y}% at ${g.received} CT</p><code>${g.ticker}</code>`}</div>
-<div><b>${missing?'Excluded from comparison':'Forecast gap'}</b><p>${missing?'COOPER forecast retained for reference.':`${g.a} · ${g.p[0]}% − ${+(100-g.y).toFixed(3)}% = ${fmt(g.gap)} pp`}</p><p class=read>${g.id?'ESPN '+g.id:'Unmatched'} · ${g.time} CT${g.neutral?' · Neutral site':''}</p></div></div></div></div>`}
+<div class=details id=d${id} ${opened.has(id)?'':'hidden'}><div class=grid><div><b>COOPER projection</b><p>${g.a} ${g.pts[0]} · ${g.b} ${g.pts[1]}</p><p>Spread ${g.line} · Total ${g.total}</p>${g.normalized?'<p>Published pair rounded. Comparisons use proportional normalization.</p>':''}</div>
+<div><b>Kalshi market</b>${missing?`<p>${g.withheld|| (g.bounded?'Probability shown as a bound. Excluded from comparisons.':g.pre?'No matched two-sided Kalshi quote in this snapshot.':g.status==='unknown'?'ESPN schedule or COOPER matchup unverified.':'The game was already underway, final or past scheduled tipoff.')}</p>`:`<p>${g.b} YES · ${g.bid}¢ bid / ${g.ask}¢ ask</p><p>Midpoint ${g.y}% at ${g.received} CT</p><code>${g.ticker}</code>`}</div>
+<div><b>${missing?'Excluded from comparison':'Forecast gap'}</b><p>${g.withheld?'Excluded from scoring and comparisons.':missing?'COOPER forecast retained for reference.':`${g.a} · ${g.normalized?+g.normalized[0].toFixed(4)+'% (normalized)':g.p[0]+'%'} − ${+(100-g.y).toFixed(3)}% = ${fmt(g.gap)} pp`}</p><p class=read>${g.id?'ESPN '+g.id:'Unmatched'} · ${g.time} CT${g.neutral?' · Neutral site':''}</p></div></div></div></div>`}
 function toggleGame(id,b){opened.has(id)?opened.delete(id):opened.add(id);b.setAttribute('aria-expanded',opened.has(id));$('d'+id).hidden=!opened.has(id)}
 function kv(a,b){return '<div class=kv><span>'+a+'</span><strong>'+b+'</strong></div>'}
 
@@ -215,12 +215,12 @@ const daily=[...groups].map(([day,gs])=>{
 const filtered=pool.filter(g=>subset==='all'||(subset==='both'?g.k:subset==='solo'?g.c&&!g.k:!g.c));
 function forecast(g,k){
  const m=g[k],name=k==='c'?'COOPER':'Kalshi';
- const p=k==='c'?g.p[1]:g.mid;
+ const p=k==='c'?(g.normalized||g.p)[1]:g.mid;
  const label='<div class=tagline>'+name+'</div>';
- if(p==null||g.bounded)return '<div>'+label+'—</div>';
+ if(p==null||g.bounded||g.withheld)return '<div>'+label+'—</div>';
  const pick=p===50?'Even':p>50?g.b:g.a;
  return `<div>${label}<b class="${m?.correct==null?'':m.correct?'good':'bad'}">${pick}</b>
- <small>${pct(Math.max(p,100-p))}${m?.correct==null?'':m.correct?' · Hit':' · Miss'}</small><small>Brier ${fix(m?.loss)}</small></div>`;
+ <small>${k==='c'&&g.published?g.published[p>50?1:0]:pct(Math.max(p,100-p))}${m?.correct==null?'':m.correct?' · Hit':' · Miss'}</small>${k==='c'&&g.normalized?'<small>Normalized '+pct(Math.max(p,100-p))+'</small>':''}<small>Brier ${fix(m?.loss)}</small></div>`;
 }
 function result(g){
  const winner=g.score?(g.winner?g.b:g.a):'—';
@@ -244,7 +244,7 @@ ${seasonMode&&daily?'<details class=box open><summary>Daily results · Correct p
 ${filtered.slice(0,shown).map(result).join('')}${filtered.length>shown?'<button class="bar link" onclick="shown+=40;performanceView()">Show 40 more →</button>':''}</section>
 <details class=box><summary>How these scores work</summary><p>Game-day imports only. Each game counts once. Scores follow team order. A conference includes games involving either team. Season totals pool available imports from July 1 through the selected date. They are not a census of all scheduled games.</p>
 <p>Standalone requires a verified game-day import before tipoff, a pregame ESPN schedule within 24 hours before import, and a matching ESPN final. Earlier forecast dates are kept separate. The paired comparison also requires a two-sided Kalshi midpoint from the latest hourly snapshot within 75 minutes before import. An even forecast makes no winner pick but counts toward Brier.</p>
-<p>Brier averages the squared difference between the second team’s win probability and its result (1 for a win, 0 for a loss). Lower is better. Per-game figures are rounded only for display. Gap is the absolute difference in percentage points. Small samples cannot establish an advantage.</p></details></div>`;
+<p>COOPER percentages are displayed as published. For totals from 99.9% through 100.1%, each side’s share of the published total is used for picks, gaps and Brier scores. Bounds and invalid pairs are excluded.</p><p>Brier averages the squared difference between the second team’s win probability and its result (1 for a win, 0 for a loss). Lower is better. Per-game figures are rounded only for display. Gap is the absolute difference in percentage points. Small samples cannot establish an advantage.</p></details></div>`;
 $('coverage').value=subset;
 }
 function importsView(){

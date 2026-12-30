@@ -1,5 +1,7 @@
 """Read-only NCAA display. No provider requests, or publication."""
 from contextlib import contextmanager
+from decimal import Decimal
+from cooper_archive import advance_pair, PairError
 import csv
 import hashlib
 import html
@@ -37,6 +39,31 @@ def key(name):
     if name == "West Virginia Tech":
         return "wvu tech"
     return name.removesuffix(" St.").casefold() + (" state" if name.endswith(" St.") else "")
+
+
+def game_probabilities(cells, position, scoring):
+    """Use the same decimal validation as the importer. Preserve raw display.
+    Only numeric comparisons and scores use 100 * side / published total.
+    Bounds and invalid pairs never supply a point estimate.
+    """
+    pair = [cells[2], cells[5]]
+    try:
+        advance_pair(pair, position)
+    except PairError as exc:
+        why = {"bad_percent": "Invalid percentage", "probability_range": "Percentage outside 0–100%",
+               "probability_total": "Probability total outside rounding tolerance",
+               "bound_total": "Bounds do not agree", "incompatible_bounds": "Incompatible bounds"}
+        return dict(p=[None, None], withheld=why[str(exc)])
+    if any(x.startswith(("<", ">")) for x in pair):
+        return dict(p=pair if scoring else [x[:-1] for x in pair], bounded=True)
+    values = [Decimal(x[:-1]) for x in pair]
+    result = dict(p=[float(x) for x in values])
+    total = sum(values)
+    if total != 100:
+        result["normalized"] = [float(x * 100 / total) for x in values]
+    if total != 100 or any(f"{x:g}%" != raw for x, raw in zip(result["p"], pair)):
+        result["published"] = pair
+    return result
 
 
 def imported(folder, day, summary, now, scoring=False):
@@ -78,23 +105,14 @@ def imported(folder, day, summary, now, scoring=False):
                 a,b=proof['links'][len(rows)]['locations']
             c = g["cells"]
             check(len(c) == 8 and g["position"] == len(rows)+1 and a and b and key(a)!=key(b))
-            if any(c[j].startswith(('<','>')) for j in (2,5)):
-                from cooper_archive import advance_pair
-                advance_pair([c[2],c[5]],g['position'])
-                if not scoring:
-                    rows.append(dict(a=a,b=b,p=[c[2][:-1],c[5][:-1]],pts=[int(c[1]),int(c[4])],
-                        line=c[6],total=c[7],neutral=g['neutral'],nd=any('Non-D1' in c[j] for j in (0,3)),
-                        id='',leagues=[],bounded=True,status='unknown',tip='',t=['—','—','24466b','526780']))
-                    continue
-                rows.append(dict(a=a,b=b,p=[c[2],c[5]],pts=[int(c[1]),int(c[4])],neutral=g['neutral'],id='',leagues=[],bounded=True))
-                continue
-            check(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%", c[j]) for j in (2,5)))
-            p = [float(c[j][:-1]) for j in (2,5)]
+            probabilities = game_probabilities(c, g["position"], scoring)
             pts = [int(c[j]) for j in (1,4)]
-            check(min(p)>=0 and max(p)<=100 and abs(sum(p)-100)<0.01 and min(pts)>=0)
-            rows.append(dict(a=a,b=b,p=p,pts=pts,line=c[6],total=c[7],neutral=g["neutral"],
-                             nd=any("Non-D1" in c[j] for j in (0,3)),status="unknown",tip="",
-                             id="",leagues=[],t=["—","—","24466b","526780"]))
+            check(min(pts)>=0)
+            row = dict(a=a, b=b, pts=pts, neutral=g["neutral"], id="", leagues=[], **probabilities)
+            if not (scoring and row.get("bounded")):
+                row.update(line=c[6], total=c[7], nd=any("Non-D1" in c[j] for j in (0,3)),
+                           status="unknown", tip="", t=["—","—","24466b","526780"])
+            rows.append(row)
         check(page["end"] == len(rows))
     check(len(rows) == len({tuple(sorted((key(g["a"]),key(g["b"])))) for g in rows})
           == r["unique_games"] == summary["games"])
@@ -539,7 +557,7 @@ def market(pilot, day, received, rows, alerts):
                 status = "pre"
             row.update(id=e["id"],status=status,tip=tip.astimezone(CT).strftime("%H:%M:%S"))
         with verifying("The saved Kalshi market or price could not be verified."):
-            if row.get("bounded") or status!="pre" or e["book"]!="observed" or e.get("match") not in ("exact","alias"):
+            if row.get("bounded") or row.get("withheld") or status!="pre" or e["book"]!="observed" or e.get("match") not in ("exact","alias"):
                 continue
             ticker = e["candidate_home_yes"]
             at = instant(e["received"])
@@ -594,6 +612,9 @@ def snapshot(root, day, now):
         received, rows, pages = imported(store/name,day,sessions[name],now)
         check(rows and pages)
         state.update(rows=rows,pages=pages,received=clock(received))
+        excluded = sum(bool(row.get("withheld")) for row in rows)
+        if excluded:
+            state["alerts"].append(f"COOPER probability checks withheld {excluded} of {len(rows)} forecasts.")
         # Resolve only the capture warning, after the entire import passes validation.
         # Keep the original attempt chain and actual receipt time for the Imports tab.
         if failed or retried:
