@@ -59,60 +59,28 @@ approved scope, and maintain long-term product coherence.
 
 ## Air and Mini workflow
 
-Apply the [root instructions](../AGENTS.md#air-and-mini-responsibilities) at
-each handoff. The device displaying a conversation can differ from the host
-running its commands. Identify the executing host and user locally and again
-inside any SSH session. Record the mode, current GitHub `main` SHA and
-authorized actions. Read-only planning and review may continue if the Mini
-is unavailable. Pause work that depends on the missing host.
+Follow [host responsibilities](../AGENTS.md#air-and-mini-responsibilities).
+Verify hostname and user before discovery and again inside SSH. Report the
+execution context privately. Verify current GitHub main and read its complete
+root AGENTS.md. Confirm the intended paths, clean state and approvals. If a
+host is unavailable, pause its steps. Never forward credentials or unlock a
+Keychain to publish.
 
-### Prepare and validate on the Mini
+### Develop on the Air
 
-1. Verify the repository, branch, worktree and local changes. Use an isolated
-   development checkout based on the agreed revision. Preserve unrelated work.
-2. Inspect the complete intended diff. When authorized to commit, verify the
-   author identity before committing. Validate the exact candidate from a clean
-   checkout with the supported dependencies. Keep temporary outputs outside
-   the source tree. See [validation](#4-validate).
-3. Record the branch, reviewed base, full candidate SHA, parent(s), tree ID,
-   changed files, checks, results and limitations. Use the same base on both
-   machines. A correction also identifies the previous published head.
-
-### Transfer the candidate to the Air
-
-Verify the authoritative GitHub fetch and push URLs in an isolated Air
-checkout. Fetch current `main` and the required base history from GitHub.
-Use the existing private SSH configuration to fetch just the named Mini
-branch. Keep GitHub as `origin`. The following commands inspect and transfer
-objects without switching branches or publishing. Set `mini_repo` to the
-verified SSH repository address, `branch` to the short branch name and
-`base` and `candidate` to the recorded full commit IDs.
-
-```sh
-(
-  set -eu
-  git fetch --no-tags origin main
-  git fetch --no-tags --no-recurse-submodules "$mini_repo" "refs/heads/$branch"
-  test "$(git rev-parse FETCH_HEAD)" = "$candidate"
-  git show -s --format='%H %P %T' "$candidate"
-  git diff --check "$base" "$candidate"
-  git diff --stat "$base" "$candidate"
-)
-```
-
-Stop on any failure. Compare the printed commit, parents and tree with the
-Mini record. Compare the full diff or its digest using identical options on
-both hosts. Use the verified SHA for subsequent operations because a later
-fetch replaces `FETCH_HEAD`. If history is shallow, obtain missing ancestors
-from GitHub and repeat verification. If identity or history remains uncertain,
-pause. Do not copy files, cherry-pick, amend or rebase to recreate the candidate.
-A changed candidate needs fresh validation.
+Use a clean nonsynced checkout and dedicated environment. Keep private test
+home, fixtures, temporary state, logs and receipts outside Git. Use the same
+integrations and schedule functions as production with fixture transports,
+explicit simulated ticks and fake delivery. No live scheduler, provider,
+browser, inbox, production credentials or original archive on the Air.
+Check branch, base, diff, tests, untracked files and staged paths before each
+authorized commit. Verify author identity and both origin URLs. Record the
+base, branch, parents, full SHA, tree, changed paths, checks and limitations.
+Validate from a clean checkout and preserve tested history.
 
 ### Publish and review
 
-1. Use the Air by default. Publish directly from the verified Mini only when
-   the [fallback rules](../AGENTS.md#air-and-mini-responsibilities) permit it.
-   On the publishing host, check Git push access and the GitHub API account
+1. Publish from the Air. Check Git push access and the GitHub API account
    separately, without a test write. Immediately before writing, verify the
    repository, current base, remote branch and matching PRs. If the base moved,
    assess the changes and revalidate affected behavior before continuing.
@@ -124,7 +92,10 @@ A changed candidate needs fresh validation.
 3. When authorized, open a draft against the intended base or update the
    existing draft through its branch. Verify the PR's head, base, commit list,
    file changes, description and draft status. Report the link and any
-   unverified checks. Keep auto-merge off. Review and accept the exact head.
+   unverified checks. Keep auto-merge off. Conduct a separate acceptance
+   review of the exact head. Complete any required Mini checks below before
+   acceptance. Keep the PR in draft through corrections and review until a
+   transition is authorized.
 4. For an authorized merge, recheck the accepted SHA, base, reviews, required
    checks and mergeability. Guard the merge against a changed head. Verify
    the merged PR, new GitHub `main` revision and integrated changes. A merge
@@ -132,10 +103,25 @@ A changed candidate needs fresh validation.
 
 If a write fails or its result is unclear, preserve the error and follow
 [GitHub access diagnostics](GITHUB_ACCESS_DIAGNOSTICS.md). Read the remote
-branch, PR and merge state before any retry or fallback. Resume at the first
-unfinished authorized step. A successful push followed by a failed PR creation
-requires checking for an existing PR before opening one. Direct Mini fallback
-uses the same checks on the original validated commit without an Air transfer.
+branch, PR and merge state before any retry. Resume at the first unfinished
+authorized step. Check for an existing PR after an uncertain creation result.
+Only a new explicit owner exception permits publishing from the Mini.
+
+### Stage from Air to Mini
+
+Fetch the verified GitHub head on the Air. Create a Git bundle from its named
+ref and record its SHA-256, full commit and tree. After the staging window
+opens, transfer over verified SSH to a fresh private Mini root. Check the
+checksum, bundle prerequisites and advertised ref before import. Check out
+the exact detached object and verify clean status, tree and dependencies.
+Leave prior runs intact. The Mini needs no GitHub credentials.
+
+Prove separate writable state, denied egress, protected originals and simulated
+external effects before replay. Compare frozen local copies and preserve input
+inventories and failure records. Record results and reviewer limitations.
+Repeat affected checks on corrections. Reverify the actual merged SHA and
+tree and repeat required offline validation before release nomination.
+Investigate unexplained differences. Never fix drift automatically.
 
 ### Deploy on the Mini only with authorization
 

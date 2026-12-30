@@ -78,12 +78,10 @@ before sending it.
 ## 4. Distinguish Air publication from Mini access
 
 For the [Air and Mini workflow](CODEX_WORKFLOW.md#air-and-mini-workflow),
-identify which operation failed. Fetching the Mini branch from the Air uses
-SSH access to the Mini checkout. On the publishing host, check Git push
-access separately from the GitHub API account used to create or merge PRs.
-Use the Air by default. Publish directly from the verified Mini only for a
-[permitted fallback](../AGENTS.md#air-and-mini-responsibilities).
-An Air-only instruction rules out fallback. Keep diagnosis read-only.
+distinguish Air Git push access, Air API authentication and SSH transfer of
+the verified GitHub object to Mini staging. The transfer needs no GitHub
+login on the Mini. Keep diagnosis read-only. A failed Air write does not
+authorize switching publishers. Follow the [host rules](../AGENTS.md#air-and-mini-responsibilities).
 
 - Compare the original failure with Terminal and a fresh session on the
   **same execution host** first. For a Mini SSH failure, also compare direct
@@ -98,7 +96,7 @@ An Air-only instruction rules out fallback. Keep diagnosis read-only.
   directly, a locked SSH Keychain is a possible explanation. A 401 alone does
   not establish token expiration. A successful public repository read does
   not prove authenticated access. Keep network and credential findings separate.
-- A Mini SSH authentication error need not block an authorized Air push when
-  the exact candidate has been verified. Before switching publishers, check
-  for a completed write or a changed head and follow the root fallback rules.
-  Report the route used and any unresolved failure in the original session.
+- A Mini authentication failure need not block independent authorized Air
+  work. Pause affected staging and dependent acceptance. Before retrying any
+  write, check for a completed operation or changed head. Report unresolved
+  failures and the route used.
