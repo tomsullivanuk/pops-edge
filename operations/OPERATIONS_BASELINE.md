@@ -114,3 +114,8 @@ finish before ownership is released and the cache closes. If drain stalls,
 keep the other owner stopped and inspect the writer. Reader recovery controls
 remain independent of normal monitoring. No schedule, input summary, transport
 or delivery configuration is installed here.
+
+Workbook duplicate checks also accept historical confirmed Excel attempts
+referencing a verification file. Use only the identifier from that reference
+and validate the local receipt, workbook bytes and review. Ambiguous or
+damaged records remain visible for inspection and cannot authorize dispatch.

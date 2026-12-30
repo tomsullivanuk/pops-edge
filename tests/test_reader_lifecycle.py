@@ -142,3 +142,25 @@ class Lifecycle(ReaderFixture):
             _Schedule(again, **self.effects).step(240)
             self.assertEqual(again.workbook_status, 'Review')
             dispatch.assert_called_once()
+
+    def test_legacy_receipt_uses_only_verified_local_workbook(self):
+        import json
+        import nfl_excel_import as excel
+        from edge_ops import refresh_key
+        from tests.test_nfl_refresh import workbook
+
+        root = self.w.data
+        candidate = excel.prepare(workbook(), 'elway.xlsx', root/'forecasts')
+        verified = excel.verify(candidate, 1, 'fixture', root/'forecasts', True)
+        key = candidate['source']['source_sha256']
+        p = root/'refreshes/old/started.json'
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps(dict(verified='/unavailable/original/' + verified.name)))
+        self.assertEqual(refresh_key(root, p), key)
+        (root/'forecasts/sources'/key/'source.xlsx').write_bytes(b'corrupt')
+        with self.assertRaises(ValueError):
+            refresh_key(root, p)
+        for data in (dict(verified='../invalid.json'), dict(forecast_sha256=key, verified=verified.name)):
+            p.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                refresh_key(root, p)
