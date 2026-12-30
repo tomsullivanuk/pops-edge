@@ -83,3 +83,39 @@ pinned packages in requirements.txt. Isolate the following optional components.
 
 These are observed versions. They do not authorize installing services,
 scheduling tasks, acquiring data, changing credentials or switching traffic.
+
+## Explicit private reader lifecycle
+
+The CLI above stays single-step. A commissioning harness may instead use the
+same server with a single, scoped owner. No dispatch is supplied by default.
+
+```python
+with saved_reader.server(config, operations=True) as http:
+    with reader_lifecycle.running(http, prepare=fake_prepare, generate=fake_generate):
+        http.serve_forever()
+```
+
+Use recording effects and local fixtures only. Acquire exclusive locks on the
+private state and comparisons directories before startup. Keep both directories
+fixed for the owner's lifetime. A second owner of either fails closed. The
+owner checks workbooks at startup and every 60 seconds, collects Operations
+every 120 seconds starting immediately, and consumes coalesced startup and
+completed refresh requests separately. Keep the separate periodic writer callback. For an in-process fixture, pass
+a callback requesting preload after writer release. Do not start another
+consumer or the incumbent's loops. Missed ticks are skipped.
+
+A busy writer defers admission. Reads use the existing content-verified
+snapshot without monopolizing the writer during rendering. Workbook effects
+must enforce writer exclusion at dispatch. Existing exclusive forecast claims
+survive restart. A claim without completion requires review. A restart rereads
+current NFL reports once, even after a crash between release and notification.
+Drain requests before leaving the context. Workers and tracked generation must
+finish before ownership is released and the cache closes. If drain stalls,
+keep the other owner stopped and inspect the writer. Reader recovery controls
+remain independent of normal monitoring. No schedule, input summary, transport
+or delivery configuration is installed here.
+
+Workbook duplicate checks also accept historical confirmed Excel attempts
+referencing a verification file. Use only the identifier from that reference
+and validate the local receipt, workbook bytes and review. Ambiguous or
+damaged records remain visible for inspection and cannot authorize dispatch.

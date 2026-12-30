@@ -34,6 +34,33 @@ def seed(w, state):
     save(state/"baseline.json",dict(known=[f["fingerprint"] for f in books],
         baseline=max(f["modified_ns"] for f in books), at=time.time()))
 
+def refresh_key(data, started):
+    """Resolve a retained workbook attempt without following its original path."""
+    from performance_reader import safe_path
+    import nfl_excel_import as excel
+
+    item = read(started)
+    if 'forecast_sha256' in item:
+        key = item['forecast_sha256']
+        if 'verified' in item or not re.fullmatch('[0-9a-f]{64}', key):
+            raise ValueError('Ambiguous refresh identity')
+        return key
+
+    # Older confirmed workbooks named a verification, not the source digest.
+    # Resolve only its basename beneath this reader's own evidence tree.
+    name = Path(item['verified']).name
+    if not re.fullmatch('[0-9a-f]{64}[.]json', name):
+        raise ValueError('Invalid verification identity')
+    record = read(safe_path(data, 'forecasts/verified/' + name))
+    key = record['source']['source_sha256']
+    if record['verification_id'] != Path(name).stem or not re.fullmatch('[0-9a-f]{64}', key):
+        raise ValueError('Unverified workbook attempt')
+    folder = 'forecasts/sources/' + key
+    raw = safe_path(data, folder + '/source.xlsx').read_bytes()
+    excel.validate(record, raw, read(safe_path(data, folder + '/receipt.json')))
+    return key
+
+
 class Watch:
     def __init__(self,w,state):
         self.w,self.state=w,state
@@ -61,7 +88,7 @@ class Watch:
         if key in base["known"]: return "Watching",name+" · present at activation"
         claim=self.state/(key+".json")
         if claim.exists():
-            matched=[p for p in (w.data/"refreshes").glob("*/started.json") if read(p)["forecast_sha256"]==key]
+            matched=[p for p in (w.data/"refreshes").glob("*/started.json") if refresh_key(w.data, p)==key]
             if not matched or not max(matched,key=lambda p:read(p)["at"]).with_name("complete.json").exists():
                 return "Review",name+" · interrupted or failed, retry manually"
             return "Watching",name+" · processed"
@@ -82,7 +109,7 @@ class Watch:
         if actual!={"forecast":f,"activity":a}:return "Waiting","Selection changed"
         # Existing refresh attempts include manual attempts and interrupted runs.
         for p in (w.data/"refreshes").glob("*/started.json"):
-            if read(p)["forecast_sha256"]==key:return "Review",name+" · previous attempt, inspect before manual retry"
+            if refresh_key(w.data, p)==key:return "Review",name+" · previous attempt, inspect before manual retry"
         if w.lock.locked() or w._writer_handle is not None:return "Busy","Waiting for NFL"
         with claim.open("x") as out:
             json.dump(dict(at=time.time(),name=name,activity=a["name"]),out)
