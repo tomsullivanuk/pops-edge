@@ -122,6 +122,9 @@ def day_rows(pilot,day,rows,received,runs,now):
         if final and final['ids']==e['ids'] and final['score']:
             g['score']=final['score']
             g['winner']=int(g['score'][1]>g['score'][0])
+        if g.get('withheld'):
+            g['reason']=g['withheld']
+            continue
         if received>=e['tip'] or not e['pre']:
             g['reason']='Already started at import'
             continue
@@ -138,7 +141,7 @@ def day_rows(pilot,day,rows,received,runs,now):
         if 'score' not in g:
             g['reason']=outcome_note if not final or final['pre'] else 'No verified ESPN final'
             continue
-        g['c']=metric(g['p'][1],g['winner'])
+        g['c']=metric(g.get('normalized',g['p'])[1],g['winner'])
         if g['mid'] is not None:g['k']=metric(g['mid'],g['winner'])
         g['reason']=missing
     return len(games.keys()-{g['id'] for g in rows})
@@ -186,7 +189,7 @@ def history(root,day,now):
                 g['reason']='ESPN pregame schedule or local team registry unverified'
         for g in rows:
             g['day']=d
-            result.append({k:g[k] for k in ('day','a','b','id','p','pts','leagues','neutral','score','winner','c','k','mid','reason','bounded') if k in g})
+            result.append({k:g[k] for k in ('day','a','b','id','p','pts','leagues','neutral','score','winner','c','k','mid','reason','bounded','withheld','normalized','published') if k in g})
     return summarize(result,notes)
 
 def summarize(result,notes):

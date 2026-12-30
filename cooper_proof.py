@@ -4,7 +4,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 import csv,json,hashlib,re
 from urllib.parse import parse_qs, urlsplit
-from cooper_archive import read_page,advance_pair
+from cooper_archive import read_page
 CT=ZoneInfo('America/Chicago')
 HISTORIC={'2026-12-28-19435b348e':'1074d7bbb37a9bb8838860c928d4693fbae46088408dc3385b43a2e3ee44689f',
           '2026-12-28-b34e97364e':'291db89d6b158caf6a3d33947171ebac4856bdc983231707fe19e3bc929568cf'}
@@ -132,7 +132,7 @@ def verify(root,session,manifest,pages,now):
         t=at(m['received'])
         data=raw(local/m['file'])
         check(sha(data)==m['sha256'])
-        parsed,shadow=read_page(data,'.mhtml')
+        parsed,shadow=read_page(data,'.mhtml',advance=True,isolate=True)
         check(not shadow and json.loads(json.dumps(parsed))==json.loads(json.dumps(page)),'archive content')
         check(page['start']==len(games)+1 and page['terminal'] is m['terminal'] is (i==len(ordered))
               and 0<m['rows']<=25 and (page['terminal'] or m['rows']==25)
@@ -144,9 +144,9 @@ def verify(root,session,manifest,pages,now):
             check(live['day']==day and live['conference']=='' and live['default_date']==filters['Date']
                   and live['ids']==[[v[1] for v in g['teams']] for g in page['games']]
                   and live["rows"]==[list(g["cells"]) for g in page["games"]])
-        for g in page['games']:
-            advance_pair([g['cells'][2],g['cells'][5]],g['position'])
-            games.append(g)
+        # read_page already checked every pair. Even withheld rows must
+        # match the raw cells, live selection, identities and schedule.
+        games.extend(page['games'])
         hashes.append(m['sha256'])
     check(len(games)==manifest['games'])
     return dict(session=session,source=sha(receipt),hashes=hashes,selected=day,**schedule(root,day,at(manifest['pages'][0]['started']),games,live_proven=not manual))

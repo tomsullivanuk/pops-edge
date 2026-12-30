@@ -2,7 +2,7 @@
 import os, json, re, stat, hashlib
 from datetime import date
 from cooper_capture import now, record, write
-from cooper_archive import require, read_page
+from cooper_archive import require, read_page, rejections
 
 PARSER=2
 
@@ -57,7 +57,7 @@ def scan(folder,store):
                 with receipt.open('xb') as out:
                     out.write(json.dumps(dict(received=received,original=p.name,sha256=sha),indent=2).encode())
             records[sha]=json.loads(receipt.read_text())
-            page,shadow=read_page(blob,ext)
+            page,shadow=read_page(blob,ext,advance=True,isolate=True)
             if shadow:
                 shadows.append(shadow)
             k=page['start']
@@ -129,6 +129,10 @@ def scan(folder,store):
     result=dict(parser=PARSER,session=folder.name,authority='diagnostic only',scanned=now(),files=files,
                 receipts=records,pages=list(pages.values()),unique_games=len(seen),issues=issues,
                 missing=missing,status='review' if issues else 'empty' if not pages else 'ranges_complete')
+    # Probability-only failures retain their original cells and positions.
+    withheld=rejections([g for page in pages.values() for g in page['games']])
+    if withheld:
+        result['withheld']=withheld
     if proof:
         result.update(date_proof=proof,capture_manifest=m)
     history=root/'history'
