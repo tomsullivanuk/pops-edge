@@ -3,6 +3,7 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import csv,json,hashlib,re
+from urllib.parse import parse_qs, urlsplit
 from cooper_archive import read_page,advance_pair
 CT=ZoneInfo('America/Chicago')
 HISTORIC={'2026-12-28-19435b348e':'1074d7bbb37a9bb8838860c928d4693fbae46088408dc3385b43a2e3ee44689f',
@@ -22,7 +23,7 @@ def key(name):
     if name=='West Virginia Tech':return 'wvu tech'
     return name.removesuffix(' St.').casefold()+(' state' if name.endswith(' St.') else '')
 
-def schedule(root,day,when,games):
+def schedule(root,day,when,games,*,live_proven=False):
     archive=root.parent/'NCAA-pilot-202612/archive'
     runs=[]
     for f in archive.glob('20*Z-*'):
@@ -38,9 +39,12 @@ def schedule(root,day,when,games):
     b=raw(f/(label+'.raw'))
     check(start['version']=='ncaa-pilot-3' and start['authority']=='none' and meta['status']==200
           and stamp<=at(start['started'])<=at(meta['started'])<=at(meta['received'])<=when
-          and 'dates='+day.replace('-','') in meta['url'] and sha(b)==meta['sha256'],'schedule receipt')
+          and parse_qs(urlsplit(meta['url']).query,keep_blank_values=True).get('dates')==[day.replace('-','')] and sha(b)==meta['sha256'],'schedule receipt')
     obj=json.loads(b); events=obj['events']
-    check(len(events)==obj.get('count',len(events))==len(games)<500 and len(events)==len({e['id'] for e in events}),'schedule coverage')
+    # ESPN completeness and completeness of the captured table are distinct.
+    count=obj.get('count',len(events))
+    check(type(count) is int and 0<len(games)<=len(events)==count<500
+          and len(events)==len({e['id'] for e in events}),'schedule coverage')
     digest=start['registry_sha256']
     check(re.fullmatch('[0-9a-f]{64}',digest))
     rb=raw(archive/'registries'/(digest+'.csv'))
@@ -55,11 +59,12 @@ def schedule(root,day,when,games):
     mapping={}
     for e in events:
         comp,=e['competitions']
-        check(at(comp['date']).astimezone(ZoneInfo('America/New_York')).date().isoformat()==day)
+        check(isinstance(e['id'],str) and e['id'].strip() and at(e['date'])==at(comp['date'])
+              and at(comp['date']).astimezone(ZoneInfo('America/New_York')).date().isoformat()==day)
         check(type(comp['neutralSite']) is bool and len(comp['competitors'])==2)
         sides={t['homeAway']:t['team'] for t in comp['competitors']}
         ids=tuple(sides[s]['id'] for s in ['away','home'])
-        check(ids not in mapping and ids[0]!=ids[1])
+        check(ids not in mapping and ids[::-1] not in mapping and ids[0]!=ids[1])
         for t in sides.values():
             rr=reg[t['id']]
             check(rr['location']==t['location'] and rr['display_name']==t['displayName'] and rr['program_id'],'registry '+t['id'])
@@ -82,8 +87,17 @@ def schedule(root,day,when,games):
         event,neutral=mapping.pop(tuple(ids))
         check(g['neutral'] is neutral and all(a['date']==day and a['event']==event for a in bound))
         links.append(dict(event=event,ids=ids,locations=[reg[x]['location'] for x in ids]))
-    check(not mapping)
-    return dict(run=f.name,schedule=sha(b),registry=digest,links=links)
+    proof=dict(run=f.name,schedule=sha(b),registry=digest,links=links)
+    if mapping:
+        # Historical exceptions lack independent live selections. Keep their
+        # exact-slate rule and preserve the shape of every full-slate proof.
+        check(live_proven,'schedule coverage')
+        proof['schedule_count']=len(events)
+        proof['coverage_gaps']=[
+            dict(event=event,ids=list(ids),locations=[reg[x]['location'] for x in ids],
+                 neutral=neutral,reason='no_cooper_matchup')
+            for ids,(event,neutral) in sorted(mapping.items())]
+    return proof
 
 def verify(root,session,manifest,pages,now):
     day=session[:10]
@@ -121,6 +135,7 @@ def verify(root,session,manifest,pages,now):
         parsed,shadow=read_page(data,'.mhtml')
         check(not shadow and json.loads(json.dumps(parsed))==json.loads(json.dumps(page)),'archive content')
         check(page['start']==len(games)+1 and page['terminal'] is m['terminal'] is (i==len(ordered))
+              and 0<m['rows']<=25 and (page['terminal'] or m['rows']==25)
               and m['rows']==len(page['games']) and m['positions'].replace('–','-')==f"{page['start']}-{page['end']}")
         filters=dict(page['filters'])
         check(len(page['filters'])==2 and filters['Conference']=='' and datetime.fromisoformat(filters['Date']).date().isoformat()==filters['Date'])
@@ -134,4 +149,4 @@ def verify(root,session,manifest,pages,now):
             games.append(g)
         hashes.append(m['sha256'])
     check(len(games)==manifest['games'])
-    return dict(session=session,source=sha(receipt),hashes=hashes,selected=day,**schedule(root,day,at(manifest['pages'][0]['started']),games))
+    return dict(session=session,source=sha(receipt),hashes=hashes,selected=day,**schedule(root,day,at(manifest['pages'][0]['started']),games,live_proven=not manual))

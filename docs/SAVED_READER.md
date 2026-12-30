@@ -69,3 +69,15 @@ share the comparisons writer lock. An unfinished refresh remains visible.
   stays unavailable. These views do not run a scheduler, verify live service
   health or grant recovery authority. The operational dashboard for other
   sports, notifications, monitoring and recovery remain separate work.
+
+### Game-day date proof and schedule coverage
+
+When a saved page serializes a stale date, verify the local capture receipt,
+selected date, conference, ordered cells and team IDs on every page. Require
+complete pagination and unique matches to a fresh pre-capture ESPN schedule
+and its registry. The number of scheduled events can exceed the number of
+captured matchups only with independent live selection proof. Record each
+unmatched schedule event in coverage_gaps with reason no_cooper_matchup.
+A gap supplies no forecast. Preserve the prior proof shape for exact slates.
+Historical exceptions without live selection proof still require an exact
+slate. A missing page, ambiguous matchup or unverified schedule fails proof.
