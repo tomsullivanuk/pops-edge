@@ -362,4 +362,5 @@ def render(data):
         html=html.replace('<div class="scroll">','<p class="reason">Some saved history or official results could not be verified. See calculation notes for details.</p><div class="scroll">',1)
     if data.get('accounting_enabled'):
         html=html.replace('Some saved history or official results could not be verified.', 'Some saved history, accounting or official results could not be verified.')
+    html=html.replace('</style>', '.betsheet th button{white-space:normal}.betsheet th:nth-child(4),.betsheet td:nth-child(4){width:112px;min-width:112px}.betsheet th:nth-child(5),.betsheet td:nth-child(5){width:90px;min-width:90px}.betsheet th:nth-child(6),.betsheet td:nth-child(6){width:140px;min-width:140px}.betsheet th:nth-child(7),.betsheet td:nth-child(7){width:120px;min-width:120px}.betsheet .wager{min-width:150px;max-width:190px;white-space:normal}.betsheet .wager small{white-space:normal}</style>',1)
     return html

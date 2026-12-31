@@ -66,7 +66,7 @@ const assert=require('node:assert/strict');
  await page.reload();await page.locator('#inputIssues').filter({hasText:'Newest workbook is invalid'}).waitFor();
  assert.equal(await page.locator('#forecastName').innerText(),picked.forecast);
  assert(await page.locator('#generate').isDisabled());
- assert.equal(await page.locator('#importTab').getAttribute('aria-selected'),'true');
+ assert.equal(await page.locator('#importTab').getAttribute('aria-pressed'),'true');
  await page.unroute('**/api/state');
  await nav(page.locator('.sports').getByRole('link',{name:'MLB',exact:true}));
  await page.locator('#day').fill('2026-09-20');
