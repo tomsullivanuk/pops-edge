@@ -100,5 +100,9 @@ class ReaderBindings(ReaderFixture):
         self.assertEqual(code, 200)
         self.assertIn(b'Average Brier score', page)
         self.assertNotIn(b'id="update-report"', page)
-        self.assertEqual(page, web.MLBReader(fixture.root).render())
+        expected = web.MLBReader(fixture.root).render().replace(
+            b'<a href="/performance/ncaa">NCAA</a>', b'')
+        self.assertEqual(page, expected)
+        self.assertNotIn(b'href="/performance/ncaa"', page)
+        self.assertIn(b'href="/operations"', page)
         self.assertEqual(before, fixture.fixture.inventory(fixture.root))
