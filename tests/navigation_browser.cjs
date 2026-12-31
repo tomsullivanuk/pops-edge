@@ -50,7 +50,7 @@ const assert=require('node:assert/strict');
  await page.goBack();assert.equal(await page.locator('select[name=period]').inputValue(),'14');
  await nav(page.locator('.sports').getByRole('link',{name:'NFL',exact:true}));
  await nav(page.locator('.product-nav').getByRole('link',{name:'Bet Sheet',exact:true}));
- await page.waitForFunction(()=>document.querySelector('#sheetTab').getAttribute('aria-selected')==='true');
+ await page.waitForFunction(()=>document.querySelector('#sheetTab').getAttribute('aria-pressed')==='true');
  assert.equal(await page.frameLocator('#board').locator('#seasonWeek').inputValue(),'2');
  assert(await page.frameLocator('#board').locator('#omitCompleted').isChecked());
  assert.equal(await page.frameLocator('#board').locator('th button[data-column="1"]').evaluate(b=>b.closest('th').getAttribute('aria-sort')),direction);

@@ -1,0 +1,9 @@
+# Reader UX restoration
+
+The December 30 reader cutover selected a canonical release whose presentation predated the accepted local masthead. This focused correction carries that preserved masthead and NFL workspace behavior into canonical code. NFL, MLB and Operations share it; NCAA retains its matching sport-specific interface with an Operations link.
+
+The NFL Bet Sheet keeps week/team, difference, completed-game and current-quote filters. A compact season reconciliation summarizes all reconciled closed lots once, independently of table filters. Closed cost includes opening fees; gross proceeds include returned stake; realized profit deducts purchase cost and both fees. These are not confirmed current holdings. Unmatched verified transactions remain in a closed disclosure after the game table, with their original identifiers available for audit. Neither the accounting engine nor retained evidence changes.
+
+Current comparisons retain the existing eight-day forecast, 24-hour schedule and five-minute quote limits. Expired forecast validity is explained on the sheet; a presentation correction cannot make an expired forecast current. Same-input comparison of the preserved and deployed readers on December 30 returned identical stale results for 16 upcoming games, with 64 historical outcome comparisons retained. The selected forecast was dated December 22 at 17:25 Central and reached its eight-day limit December 30 at 17:25, before cutover. No new acquisition, refresh or backfill is part of this correction.
+
+Recovery authentication, actual shared controls, journal, lifecycle and deployment remain unchanged. Browser validation uses isolated read-only replay, blocks POST and external requests, and must not operate production controls. Deployment and recovery decisions remain separately authorized.

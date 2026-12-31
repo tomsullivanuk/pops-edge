@@ -372,7 +372,7 @@ class Dashboard:
         self.snapshot=({k:sorted(v,key=lambda e:e[0],reverse=True) for k,v in rows.items()},issues,time.time())
 
     def render(self):
-        from performance_reader import NAV_CSS, BRAND_MARK
+        from performance_reader import NAV_CSS, navigation
         rows,issues,at=self.snapshot
         rows=dict(rows)
         now=time.time()
@@ -403,7 +403,7 @@ td.job-name{position:relative;min-width:215px;padding-right:44px}
 .job-info[open]>summary span{background:#17614b;border-color:#17614b;color:white}
 .job-info>p{box-sizing:border-box;contain:inline-size;max-width:430px;margin:9px 0 2px;padding:10px 12px;color:#183653;background:#eef5fa;border-left:3px solid #487797;border-radius:0 6px 6px 0;line-height:1.55}
 @media(pointer:coarse){.job-info>summary{width:42px;height:42px;top:3px;right:2px}}
-</style><body class=pe-site><header class=pe-head><div class="pe-wrap pe-line"><div class=pe-brand>"""+BRAND_MARK+"""<b>Pops’ Edge</b></div><nav class="product-nav pe-sports"><a href="/">NFL</a><a href="/mlb">MLB</a><a href="/ncaa">NCAA</a><a aria-current="page" href="/operations">Operations</a></nav></div></header><main>
+</style><body class=pe-site>"""+navigation('operations', 'operations')+"""<main>
 <button onclick="location.reload()">Refresh view</button><h1>Operations</h1><p>Mac Mini · Central time · Snapshot """+fmt(at)+""" · Select a name for recent attempts or ⓘ for a job description.</p>"""+('<p class=warn>'+escape(alert)+'</p>' if alert else '')+edge_health.section(rows,issues,at,PLAN,home=self.support/'operations-health')+"""
 """+self.kalshi_html+registry_panel(self.support)+"""<article><table><thead><tr><th>Source / job</th><th>Latest status</th><th>Last record</th><th>Schedule</th><th>Calls · 24h</th><th>7 days</th></tr></thead><tbody>"""+''.join(body)+"""</tbody></table></article>
 <p>Recorded requests only. NFL.com includes scheduled checks. The NFL schedule and results rows detail those checks separately. NFL Kalshi excludes the scheduled discovery and price rows. MLB totals use job records. COOPER browser traffic and local checks are unmetered. A dash means no count available. Windows may include partial history.</p>

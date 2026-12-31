@@ -13,14 +13,10 @@ __NAV_CSS__
 .latest-files tr[data-state=ready] td:last-child{color:#14734c}
 .latest-files tr[data-state=downloading] td:last-child{color:#245b92}.latest-files tr[data-state=invalid],.latest-files tr[data-state=ambiguous],.latest-files tr[data-state=missing]{color:#925c25}@media(max-width:650px){.latest-files{font-size:12px}.latest-files th,.latest-files td{padding:8px 4px}}
 </style>
-<body class="workspace"><header class="brand-header">__BRAND_MARK__<h1>Pops' Edge <span class="title-sport">NFL</span></h1><span class="version">v__VERSION__</span></header>
-__PRODUCT_NAV__
+<body class="pe-site workspace">__PRODUCT_NAV__
+<main class="pe-content pe-wide">
 <p id="selectionNotice" role="alert"></p>
-<div class="tabs" role="tablist" aria-label="NFL workspace">
-<button class="tab" id="importTab" role="tab" aria-selected="true" aria-controls="importPanel" tabindex="0">Import &amp; Refresh<span id="tabNote" class="tab-note"></span></button>
-<button class="tab" id="sheetTab" role="tab" aria-selected="false" aria-controls="sheetPanel" tabindex="-1">Bet Sheet</button>
-</div>
-<section class="panel" id="importPanel" role="tabpanel" aria-labelledby="importTab"><div class="import-content">
+<section class="panel" id="importPanel" role="region" aria-labelledby="importTab"><div class="import-content">
 <h2 class="import-heading">Update NFL</h2><p class="import-intro">Save your downloads in iCloud. The latest files are used automatically.</p>
 <div class="update-actions"><div><button id="generate" disabled>Refresh Bet Sheet</button><p>Update prices, results and wagers from ELWAY and All Activity.</p></div><div><button id="accounting" disabled>Update accounting</button><p>Update cash flows from All Activity and realized P&amp;L.</p><p id="accountingSelection" hidden>Checking accounting files…</p></div></div>
 <div class="progress-card" id="progressCard" data-state="idle" role="status" aria-live="polite" aria-atomic="true"><span class="status-icon" aria-hidden="true"></span><div><p id="statusTitle">Checking latest files</p><p id="status">Looking in your downloads folder…</p></div></div>
@@ -32,16 +28,16 @@ __PRODUCT_NAV__
 <details class="import-options" id="importOptions"><summary>Details &amp; options</summary><p id="folderHelp" class="intro">The folder is checked again when you click either update button.</p><p id="inbox">Checking input path…</p><p class="intro">Newest means last saved time. Original files stay unchanged.</p><p id="captureState" class="intro"></p>
 <div id="performanceControls" hidden><div class="files" style="margin:12px 0"><label><span>Model comparison week</span><select id="performanceWeek"><option value="auto">Automatic — next eligible week</option></select></label><label style="min-width:220px"><input type="checkbox" id="retryMissing"> Retry missing comparison prices</label></div></div></details>
 </div></section>
-<section class="panel" id="sheetPanel" role="tabpanel" aria-labelledby="sheetTab" hidden><p id="emptySheet">Your Bet Sheet will appear here after the first refresh.</p><iframe id="board" title="NFL Bet Sheet with game filters" hidden></iframe></section>
+<section class="panel" id="sheetPanel" role="region" aria-labelledby="sheetTab" hidden><p id="emptySheet">Your Bet Sheet will appear here after the first refresh.</p><iframe id="board" title="NFL Bet Sheet with game filters" hidden></iframe></section></main>
 <script>
 const token='__TOKEN__';const $=id=>document.getElementById(id);
 let running=false,performanceEnabled=false,folderAvailable=false,sheetAvailable=false,latestInputs={};
 const choices=window.popsChoices||{read:()=>null,save:()=>{}};
 for(let week=1;week<=18;week++)$('performanceWeek').add(new Option('Week '+week,String(week)));
 async function api(path,body){const response=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Pops-Token':token},body:JSON.stringify(body)}:{});const data=await response.json();if(!response.ok)throw Error(data.error||'Request failed');return data;}
-function tab(name,focus=false){const sheet=name==='sheet';choices.save('nfl-tab',name);$('importPanel').hidden=sheet;$('sheetPanel').hidden=!sheet;for(const [id,active] of [['importTab',!sheet],['sheetTab',sheet]]){$(id).setAttribute('aria-selected',String(active));$(id).tabIndex=active?0:-1;}if(sheet&&sheetAvailable&&!$('board').getAttribute('src'))$('board').src='/season';if(focus)$(sheet?'sheetTab':'importTab').focus();}
+function tab(name,focus=false){const sheet=name==='sheet';choices.save('nfl-tab',name);$('importPanel').hidden=sheet;$('sheetPanel').hidden=!sheet;for(const [id,active] of [['importTab',!sheet],['sheetTab',sheet]]){$(id).setAttribute('aria-pressed',String(active));}if(sheet&&sheetAvailable&&!$('board').getAttribute('src'))$('board').src='/season';if(focus)$(sheet?'sheetTab':'importTab').focus();}
 $('importTab').onclick=()=>tab('import');$('sheetTab').onclick=()=>tab('sheet');
-for(const id of ['importTab','sheetTab'])$(id).addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();tab(e.key==='Home'?'import':e.key==='End'?'sheet':id==='importTab'?'sheet':'import',true);}});
+for(const id of ['importTab','sheetTab'])$(id).addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();tab(e.key==='Home'?'sheet':e.key==='End'?'import':id==='importTab'?'sheet':'import',true);}});
 function status(text,state='attention',title){$('status').textContent=text;$('progressCard').dataset.state=state;$('statusTitle').textContent=title||({idle:'Ready to refresh',running:'Refreshing your Bet Sheet',complete:'Refresh complete',attention:'Needs attention'})[state]||'Checking latest files';$('tabNote').textContent=state==='running'?'Refreshing…':state==='attention'?'Needs attention':'';}
 function ready(...kinds){return folderAvailable&&kinds.every(kind=>latestInputs[kind]?.state==='ready');}
 function selectionState(){$('generate').disabled=running||!ready('forecast','activity');$('accounting').disabled=running||!ready('activity','pnl');$('accountingSelection').textContent=ready('activity','pnl')?'Latest activity and realized P&L files found.':'Waiting for an unambiguous activity and realized P&L export.';if(!running&&['idle','inputs'].includes($('progressCard').dataset.state)){const ok=ready('forecast','activity');status(!folderAvailable?'Check the folder message below.':ok?'Latest workbook and activity export found. Refresh when ready.':'See the status of each file below.','idle',!folderAvailable?'Downloads folder unavailable':ok?'Ready to refresh':'Files need attention');}}
@@ -98,5 +94,5 @@ async function poll(){try{const s=await api('/api/state');performanceState(s.per
 $('accounting').onclick=async()=>{if(running)return;busy(true);status('Finding the latest accounting exports…','running','Updating accounting');try{const s=await api('/api/accounting-latest',{});status(s.message,s.state,s.state==='complete'?'Accounting updated':'Accounting needs attention');showSheet(s.state==='complete');}catch(e){status(e.message);}finally{busy(false);try{await load();}catch(e){folderError(e);}}};
 $('generate').onclick=async()=>{if(running)return;busy(true);status('Finding the latest workbook and activity export…','running');try{await api('/api/generate-latest',performanceEnabled?{performance_week:$('performanceWeek').value==='auto'?'auto':Number($('performanceWeek').value),retry_missing:$('retryMissing').checked}:{});$('retryMissing').checked=false;poll();}catch(e){busy(false);status(e.message);try{await load();}catch(error){folderError(error);}}};
 window.addEventListener('focus',()=>{if(!running)load().catch(folderError);});
-load().then(s=>{const remembered=choices.read('nfl-tab');if(s.boards.length)showSheet(false);tab(remembered==='import'||remembered==='sheet'?remembered:s.boards.length?'sheet':'import');if(s.status.state==='running'){busy(true);poll();}else if(s.status.state==='attention'){status(s.status.message,s.status.state);}else if(s.status.state==='complete'){ $('previousUpdate').hidden=false;$('previousUpdate').textContent='Previous update — '+s.status.message; }}).catch(folderError);
+load().then(s=>{const remembered=location.hash==='#accounting'?'import':location.hash==='#sheet'?'sheet':choices.read('nfl-tab');if(s.boards.length)showSheet(false);tab(remembered==='import'||remembered==='sheet'?remembered:s.boards.length?'sheet':'import');if(s.status.state==='running'){busy(true);poll();}else if(s.status.state==='attention'){status(s.status.message,s.status.state);}else if(s.status.state==='complete'){ $('previousUpdate').hidden=false;$('previousUpdate').textContent='Previous update — '+s.status.message; }}).catch(folderError);
 </script></body></html>

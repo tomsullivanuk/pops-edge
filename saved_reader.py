@@ -143,12 +143,6 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False, operati
                     data = data.replace(b'</body>', nfl_predictions.COMPARE_JS.encode()+b'</body>')
                 else:
                     data = data.replace(b'</header>', b'</header><p>Saved reader. NFL actions disabled.</p>', 1)
-            if status == 200 and kind.startswith('text/html') and urlsplit(self.path).path in ('/', '/season'):
-                links = (b'<nav><a href="/operations">Operations</a> &middot; '
-                         b'<a href="/nfl/markets">Scheduled NFL prices and closing benchmarks</a></nav>')
-                if config.ncaa is not None:
-                    links = links.replace(b'</nav>', b' &middot; <a href="/ncaa">NCAA</a></nav>')
-                data = data.replace(b'</header>', b'</header>'+links, 1)
             return super().send(status, data, kind)
 
         def do_GET(self):

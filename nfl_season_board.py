@@ -218,7 +218,7 @@ def _unattached_transactions(data):
     trades = [row for row in (data.get('activity') or {}).get('trades', []) if missing(row)]
     if not lots and not trades:
         return ''
-    parts = ['<section class="panel"><h2>Verified transactions without a matching season row</h2>',
+    parts = [f'<details class="accounting-history"><summary>Other verified transactions · {len(lots)} closed lots · {len(trades)} trade records</summary><h2>Verified transactions without a matching season row</h2>',
              '<p>The verified game is missing from this view or its identity differs from the saved comparison. '
              'Closed lots already count in season accounting. Trade records are shown separately.</p>']
     if lots:
@@ -234,7 +234,7 @@ def _unattached_transactions(data):
                          f"Game {esc(row['game_id'])} · {esc(row['quantity'])} contracts · "
                          f"{esc(row['at'])}</li>")
         parts.append('</ul>')
-    return ''.join(parts) + '</section>'
+    return ''.join(parts) + '</details>'
 
 
 def render(data):
@@ -244,10 +244,19 @@ def render(data):
         count = len(lots)
         from nfl_accounting import purchase_key
         purchases = len({purchase_key(row) for row in lots})
-        note = (f'<p class="activity-note">Season accounting includes {count} reconciled closed lots across {purchases} purchases. '
-                'The table shows games in the selected ELWAY workbook. '
-                'Closed lots count once, including those listed separately below.</p>')
-        html = html.replace('<div class="scroll">', note+_unattached_transactions(data)+'<div class="scroll">', 1)
+        spent = sum((Decimal(row['cost']) + Decimal(row['opening_fee']) for row in lots), Decimal(0))
+        proceeds = sum((Decimal(row['proceeds']) for row in lots), Decimal(0))
+        profit = sum((Decimal(row['profit']) for row in lots), Decimal(0))
+        note = (f'<aside class="accounting-summary" aria-label="Season reconciliation">'
+                f'<b>Season reconciliation</b> · {count} reconciled closed lots across {purchases} purchases · '
+                f'Closed cost {dollars(spent)} · Gross proceeds {dollars(proceeds)} · '
+                f'Realized profit {dollars(profit, True)}'
+                '<small>All reconciled season lots, counted once; independent of table filters. '
+                'Gross proceeds include returned stake. Profit deducts purchase cost and both fees. '
+                'Current holdings remain unverified.</small></aside>')
+        html = html.replace('<div class="scroll">', note+'<div class="scroll">', 1)
+        html = html.replace('<div class="guide">', _unattached_transactions(data)+'<div class="guide">', 1)
+    html=html.replace('</style>', '.accounting-summary{font-size:13px;padding:12px 14px;background:#f4f7fa;border:1px solid #dce4ec;border-radius:8px;margin:12px 0}.accounting-summary small{display:block;margin-top:4px}.accounting-history{margin:16px 0;font-size:13px}.accounting-history summary{cursor:pointer;color:#0b2341;font-weight:600}.accounting-history li{overflow-wrap:anywhere}</style>',1)
     html=html.replace('</style>', '.archived-price{color:#93551f;font-weight:600}.archived-gap{background:#fff7e8}.comparison-note{font-size:12px;color:#64748b;margin:0 0 14px}</style>',1)
     html=html.replace('</style>', 'tbody[data-completed="true"] .contract{background:#e5e7eb;color:#4b5563;border-color:#d1d5db}</style>',1)
     html=html.replace('</style>', '.result-mark{display:inline-flex;align-items:center;justify-content:center;margin-left:7px;width:20px;height:20px;border-radius:50%;font-size:16px;font-weight:700;vertical-align:middle}.result-mark.aligned{color:#26704c;background:#edf5f0}.result-mark.opposed{color:#a34b48;background:#fbefee}.result-mark.tie{color:#64748b;background:#eef0f3}.result-legend{font-size:12px;color:#64748b;margin:0 0 14px}.result-legend .result-mark{margin:0 3px 0 12px}.result-legend .result-mark:first-child{margin-left:0}.contract-result{display:inline-flex;flex-flow:row nowrap;align-items:center;gap:8px;white-space:nowrap}.contract-result .contract{display:inline-block;flex:none}.contract-result .result-mark{display:inline-flex;flex:none;margin:0}.betsheet th:nth-child(4),.betsheet td:nth-child(4){width:150px;min-width:150px;white-space:nowrap}.betsheet th:nth-child(6),.betsheet td:nth-child(6){width:180px;min-width:180px}.betsheet th:nth-child(5),.betsheet td:nth-child(5){width:112px;min-width:112px}.betsheet th:nth-child(7),.betsheet td:nth-child(7){width:140px;min-width:140px}.betsheet th:nth-child(9),.betsheet td:nth-child(9){width:100px;min-width:100px}.betsheet th:nth-child(10),.betsheet td:nth-child(10){width:72px}'+'</style>',1)

@@ -62,6 +62,12 @@ def bind(html, view, pages):
             '<p class="comparison-note">Checks local prices every minute. Recent, stale and archived differences '
             'remain filterable. Current for up to 5 minutes. Recent until the collection interval plus 5 minutes has passed. Stale means overdue. '
             'Times are Central. <label><input type="checkbox" id="freshOnly"> Current quotes only</label></p>')
+    expires = k.aware(view['forecast_updated_at']) + timedelta(seconds=board.GUARDS['forecast_seconds'])
+    if k.aware(view['generated_at']) >= expires:
+        note += ('<p class="comparison-note" role="note"><b>Current comparisons unavailable:</b> '
+                 'the selected ELWAY forecast passed its eight-day validity limit on '
+                 + display_time(expires.isoformat()) + '. Saved comparisons remain available below. '
+                 'A newer verified forecast is required; filtering does not update inputs.</p>')
     html = re.sub(r'<p class="comparison-note">Difference filters.*?</p>', lambda _: note, html, count=1)
     return html.replace('</body>', '<script>'+script.replace('PAGE_TOKEN',token)+'</script></body>')
 

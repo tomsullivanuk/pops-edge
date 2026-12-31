@@ -104,22 +104,93 @@ def date(value):
 
 
 def navigation(sport, area):
-    nfl_target = {'performance': '/performance/nfl', 'wagers': '/wagers/nfl'}.get(area, '/')
-    if sport == 'nfl' and area == 'strategy':
-        nfl_target = '/strategy/nfl'
-    bet = '/mlb' if sport == 'mlb' else '/'
-    def link(url, label, active):
-        return f'<a href="{url}"'+(' aria-current="page"' if active else '')+f'>{label}</a>'
-    return ('<script src="/navigation-state.js"></script><nav class="product-nav" aria-label="Area">'+link(bet,'Bet Sheet',area=='bet')+
-        link('/performance/'+sport,'Performance',area=='performance')+
-        (link('/wagers/nfl','My Wagers',area=='wagers')+
-         link('/strategy/nfl','Strategy Performance',area=='strategy') if sport=='nfl' else '')+'</nav>'+
-        '<nav class="product-nav sports" aria-label="Sport">'+
-        link(nfl_target, 'NFL',sport=='nfl')+
-        link('/performance/mlb' if area=='performance' else '/mlb','MLB',sport=='mlb')+'</nav>')
+    """Common website masthead. NFL workspace controls keep their in-page handlers."""
+    icons = {
+        'bet': 'M3 4h18v16H3zM3 9h18M3 14h18M10 9v11',
+        'markets': 'M4 20V10M11 20V4M18 20v-7',
+        'performance': 'M4 20V10M11 20V4M18 20v-7',
+        'imports': 'M5 3h10l4 4v14H5zM14 3v6h5M8 13h8M8 17h6',
+        'wagers': 'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM14 5v3m0 3v2m0 3v3',
+        'strategy': 'M3 18l6-7 4 4 8-10M14 5h7v7',
+    }
+    def icon(key):
+        return (f'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+                f'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{icons[key]}"/></svg>')
+
+    def link(url, label, active=False):
+        current = ' aria-current="page"' if active else ''
+        return f'<a href="{url}"{current}>{label}</a>'
+
+    nfl = sport == 'nfl'
+    title = {'nfl': 'NFL Football', 'mlb': 'Major League Baseball'}.get(sport, 'Operations')
+    sports = ''.join(link('/performance/'+key if area=='performance' else href,
+                          key.upper(), key==sport)
+                     for key,href in [('nfl','/'),('mlb','/mlb'),('ncaa','/ncaa')])
+    entries = [('bet','Bet Sheet','/#sheet' if nfl else '/mlb'),
+               ('performance','Performance','/performance/'+sport)]
+    if nfl:
+        entries.extend([('wagers','My Wagers','/wagers/nfl'),
+                        ('strategy','Strategy Performance','/strategy/nfl'),
+                        ('imports','Import &amp; Refresh','/#accounting')])
+    sports += link('/operations', 'Operations', sport=='operations')
+    if nfl:
+        entries.append(('markets', 'Scheduled prices', '/nfl/markets'))
+    tabs = []
+    for key, label, url in (entries if sport != 'operations' else []):
+        content = icon(key)+label
+        if nfl and area=='bet' and key in ('bet','imports'):
+            panel = 'sheet' if key=='bet' else 'import'
+            note = '<span id="tabNote" class="tab-note" role="status"></span>' if key=='imports' else ''
+            tabs.append(f'<button type="button" id="{panel}Tab" aria-controls="{panel}Panel" '
+                        f'aria-pressed="{str(panel=="import").lower()}">{content}{note}</button>')
+        else:
+            tabs.append(link(url,content,key==area and url!='/nfl/markets'))
+    version = escape(Path(__file__).with_name('VERSION').read_text().strip())
+    return ('<script src="/navigation-state.js"></script><header class="pe-head"><div class="pe-wrap">'
+            '<div class="pe-line"><div class="pe-brand">'+BRAND_MARK+'<b>Pops’ Edge</b>'
+            '<span class="pe-sport">'+title+'</span></div>'
+            '<nav class="product-nav sports pe-sports" aria-label="Sport">'+sports+
+            '<span class="pe-version">v'+version+'</span></nav></div>'
+            '<nav class="product-nav pe-areas" aria-label="Area">'+''.join(tabs)+'</nav></div></header>')
 
 
-NAV_CSS = '.product-nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.product-nav a{display:inline-block;padding:10px 18px;border:1px solid #d7dfe7;border-radius:7px;background:white;color:#17314c;text-decoration:none;font-weight:600}.product-nav a[aria-current=page]{background:#102b49;color:white}.product-nav.sports{margin-bottom:24px}.product-nav a:focus-visible{outline:3px solid #16834c;outline-offset:2px}'
+NAV_CSS = """
+body.pe-site{margin:0;background:#f3f6f9}
+.pe-head{background:white;border-bottom:1px solid #dae3ec;color:#0b2341;font:14px/1.45 system-ui,-apple-system,sans-serif}
+.pe-wrap{max-width:1320px;margin:auto;padding:0 36px}
+.pe-line,.pe-brand,.pe-head nav,.pe-areas>*{display:flex;align-items:center}
+.pe-line{justify-content:space-between;gap:12px}
+.pe-brand{height:82px;gap:12px;white-space:nowrap}
+.pe-brand .brand-mark{width:54px;height:auto}
+.pe-brand b{font-size:27px;letter-spacing:-1.2px;font-weight:820}
+.pe-sport{font-size:16px;letter-spacing:-.3px;padding-left:16px;margin-left:5px;border-left:1px solid #c9d5e0;font-weight:580;color:#50647c}
+.pe-head .product-nav{margin:0;padding:0;flex-wrap:wrap}
+.pe-head .pe-sports{gap:12px;font-size:13px;font-weight:650;flex-wrap:nowrap}
+.pe-head .product-nav a,.pe-head button{color:#596e83;background:none;border:none;text-decoration:none;padding:0;border-radius:0;font:inherit;cursor:pointer}
+.pe-head .pe-sports a[aria-current],.pe-head .product-nav a:hover,.pe-head button:hover{color:#087440}
+.pe-head .pe-sports a:hover{text-decoration:underline}
+.pe-version{font-size:12px;font-weight:630;border-radius:6px;padding:5px 10px;background:#ecf2f8;color:#50647c}
+.pe-head .pe-areas{gap:0 28px;margin-top:1px;font-weight:640}
+.pe-head .pe-areas a,.pe-head .pe-areas button{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:9px 2px 13px;border-bottom:3px solid transparent}
+.pe-head .pe-areas [aria-current],.pe-head .pe-areas [aria-pressed=true]{color:#0b2341;border-bottom-color:#18a85b}
+.pe-head .pe-areas svg{width:18px;height:18px;flex:none}
+.pe-head .tab-note:empty{display:none}
+.pe-head .tab-note{margin:0;color:#89530b}
+.pe-head :focus-visible{outline:3px solid #13804d;outline-offset:2px}
+.pe-site main.pe-content{margin:24px auto;padding:0 28px;max-width:1306px}
+.pe-site main.pe-wide{max-width:1460px}
+.pe-site #sheetPanel{border-radius:12px;overflow:hidden}
+@media(max-width:990px){.pe-wrap,.pe-site main.pe-content{padding:0 18px}.pe-head .pe-areas{gap:0 16px}}
+@media(max-width:820px){.pe-head .pe-areas svg,.pe-sport,.pe-version{display:none}}
+@media(max-width:730px){
+.pe-wrap,.pe-site main.pe-content{padding:0 12px}.pe-site main.pe-content{margin:16px auto}
+.pe-brand{gap:7px;height:66px}.pe-brand b{font-size:18px}.pe-brand .brand-mark{width:32px}
+.pe-head .pe-sports{font-size:12px;gap:7px}.pe-head .pe-areas{font-size:13px;gap:0 14px}
+.pe-head .pe-areas a,.pe-head .pe-areas button{padding:7px 1px 9px}
+.pe-head .pe-areas button{flex-wrap:wrap;gap:3px}
+}
+"""
+
 CSS = '''*{box-sizing:border-box}body{margin:28px;background:#f5f7fa;color:#18304a;font:15px/1.5 system-ui}main{max-width:1250px;margin:auto}h1{margin:0}h2{margin:0 0 10px}p{margin:8px 0}.panel{background:white;border:1px solid #dbe2e9;border-radius:12px;padding:24px;margin:18px 0}.filters{display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:#f3f6fa;border:1px solid #dce4ed;border-radius:10px;padding:16px}select,button{font:inherit;background:white;border:1px solid #c9d5e2;border-radius:6px;padding:6px 12px;color:#18304a}.metrics{display:flex;gap:18px;flex-wrap:wrap;margin:18px 0}.metric{flex:1;min-width:170px;padding:18px;background:#f2f6fa;border-radius:8px}.metric b{font-size:28px;display:block}.muted{color:#60738a}.notice{padding:14px;background:#fff6e5;border-left:4px solid #b88322}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;background:white}th{background:#102b49;color:white;text-align:left}td,th{padding:14px;border-bottom:1px solid #e1e7ed;vertical-align:top}td small{display:block;color:#60738a}table[aria-label="Comparison with 50% reference"] tbody th{background:#eaf0f6;color:#20334a;font-weight:600}summary{cursor:pointer;font-weight:600}details p{max-width:650px}a{color:#195c89}iframe{width:100%;height:80vh;border:1px solid #dbe2e9;border-radius:10px;background:white}dl{display:grid;grid-template-columns:minmax(100px,200px) 1fr;gap:8px}dd{margin:0;overflow-wrap:anywhere}.error{color:#8d3c21}@media(max-width:650px){body{margin:12px}.panel{padding:16px}.metric{min-width:120px}td,th{padding:10px}}'''
 
 
@@ -127,10 +198,10 @@ CSS += """.summary-heading{display:flex;align-items:center;justify-content:space
 
 
 def page(sport, body, area='performance'):
-    title = {'wagers': 'My Wagers', 'strategy': 'Strategy Performance'}.get(area, 'Performance')
+    title = 'Strategy Performance' if area == 'strategy' else 'My Wagers' if area == 'wagers' else 'Performance'
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Pops’ Edge · '+sport.upper()+' '+title+'</title><style>'+BRAND_CSS+CSS+NAV_CSS+'</style></head><body><main>'
-        '<header class="brand-header">'+BRAND_MARK+'<h1>Pops’ Edge</h1></header>'+navigation(sport,area)+body+'</main></body></html>').encode()
+        '<title>Pops’ Edge · '+sport.upper()+' '+title+'</title><style>'+BRAND_CSS+CSS+NAV_CSS+'</style></head><body class="pe-site">'
+        +navigation(sport,area)+'<main class="pe-content">'+body+'</main></body></html>').encode()
 
 
 class NFLReader:
