@@ -109,6 +109,8 @@ def mark(log,stage,page=1):
     previous=log.get('diagnostic',{})
     log['diagnostic']=dict(stage=stage,page=page,last_ok=previous.get('stage'),
                            entered=now(),target=log['day'])
+    if 'transitions' in previous:
+        log['diagnostic']['transitions'] = previous['transitions']
 
 def finish_trace(log,action,reason=None):
     d=log.get('diagnostic')
@@ -141,6 +143,159 @@ def open_table(page,log=None):
     if button.get_attribute('aria-pressed')!='true':button.click()
     return frame
 
+# Keep the probe in the original document. A Frame can survive navigation,
+# but its JSHandle cannot. Never infer missed delivery from elapsed time.
+_NEXT_PROBE = r"""({day, span, ids}) => {
+    const one = s => {
+        const xs = document.querySelectorAll(s);
+        return xs.length === 1 ? xs[0] : null;
+    };
+    const next = () => {
+        const xs = [...document.querySelectorAll('.ct-pager button')]
+            .filter(b => b.textContent.trim() === 'Next');
+        return xs.length === 1 ? xs[0] : null;
+    };
+    const read = () => {
+        const b = next();
+        return {
+            date: one('select[aria-label="Date"]')?.value ?? null,
+            conference_clear: one('select[aria-label="Conference"]')?.value === '',
+            range: one('.ct-pager .ct-page-range')?.textContent.trim() ?? null,
+            enabled: b ? !b.matches(':disabled,[aria-disabled="true"]') : null,
+            ids: [...document.querySelectorAll('table.ct-t tbody tr')].map(r =>
+                [...r.querySelectorAll('[data-tid]')].map(e => e.dataset.tid))
+        };
+    };
+    const original = next(), table = one('table.ct-t'), pager = one('.ct-pager');
+    const initial = read(), html = table?.outerHTML, controls = pager?.outerHTML;
+    const matchesSaved = view => view.date === day && view.conference_clear && view.enabled &&
+        view.range === span && JSON.stringify(view.ids) === JSON.stringify(ids);
+    const controller = new AbortController();
+    let down = false, up = false, clicks = 0, other = 0, recovered = false;
+    let pointer, released;
+    const listen = (name, fn) => window.addEventListener(name, fn,
+        {capture: true, passive: true, signal: controller.signal});
+    listen('pointerdown', e => {
+        down = e.isTrusted && e.composedPath().includes(original);
+        pointer = e.pointerId;
+        up = false;
+    });
+    listen('pointerup', e => {
+        released = next();
+        up = e.isTrusted && pointer === e.pointerId && e.composedPath().includes(released);
+    });
+    listen('click', e => {
+        if (e.composedPath().includes(original) ||
+            e.composedPath().some(el => el.matches?.('button') && el.textContent.trim() === 'Next'))
+            clicks++;
+        else other++;
+    });
+    const missed = () => down && up && !clicks && !other && original !== null &&
+        !original.isConnected && released !== original && released === next();
+    return {
+        sample: () => ({...read(), down, up, clicks, other, recovered, missed: missed()}),
+        recover: () => {
+            const b = next();
+            // Check and activate in ONE browser task. A delayed update, a
+            // delivered click, or any uncertainty about the old view vetoes it.
+            if (recovered || !missed() || !b || !table || !pager ||
+                !matchesSaved(initial) || !matchesSaved(read()) ||
+                one('table.ct-t') !== table || one('.ct-pager') !== pager ||
+                table.outerHTML !== html || pager.outerHTML !== controls ||
+                !b.getClientRects().length || getComputedStyle(b).visibility !== 'visible')
+                return false;
+            recovered = true;
+            b.click();
+            return true;
+        },
+        close: () => controller.abort()
+    };
+}"""
+
+
+def _remaining(deadline):
+    ms = int((deadline - time.monotonic()) * 1000)
+    if ms <= 0:
+        raise TimeoutError
+    return ms
+
+
+def _wait_table(frame, log, i, expect, old, deadline):
+    mark(log, 'first_row', i)
+    frame.locator("table.ct-t tbody tr").first.wait_for(timeout=30000 if i == 1 else _remaining(deadline))
+    if i > 1 or frame.locator(".ct-pager").count():
+        mark(log, 'page_range', i)
+        frame.locator(".ct-pager .ct-page-range").filter(
+            has_text=re.compile(rf"^{expect}[–-]")).wait_for(timeout=30000 if i == 1 else _remaining(deadline))
+    if old:
+        # Filters and range can change before the old rows are replaced.
+        frame.wait_for_function("""old => {
+            const xs = Array.from(document.querySelectorAll("table.ct-t tbody tr [data-tid]"),
+                                  x => x.dataset.tid);
+            return xs.length > 0 && JSON.stringify(xs) !== JSON.stringify(old);
+        }""", arg=old, timeout=_remaining(deadline))
+
+
+def _advance(page, frame, log, i, expect, before):
+    mark(log, 'next_page', i - 1)
+    trace = dict(page=i, expected=expect)
+    log['diagnostic'].setdefault('transitions', []).append(trace)
+    start = time.monotonic()
+    deadline = start + 30
+    probe = None
+
+    def sample(label):
+        point = trace[label] = dict(frame='unknown', ms=round((time.monotonic() - start) * 1000))
+        active = choose(page)
+        point['frame'] = 'same' if active is frame else 'missing' if active is None else 'changed'
+        require(active is frame, 'active_frame_changed')
+        point['document'] = 'unconfirmed'
+        view = probe.evaluate('p => p.sample()')
+        point.update(document='same', ms=round((time.monotonic() - start) * 1000))
+        ids = view.pop('ids')
+        point.update(rows=len(ids), ids_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest())
+        for k, pattern in [('date', r'\d{4}-\d\d-\d\d'), ('range', r'\d{1,3}[–-]\d{1,3}')]:
+            if not re.fullmatch(pattern, view[k] or ''):
+                view[k] = None
+        point.update(view)
+        require(view['date'] == log['day'] and view['conference_clear'], 'wrong_date_filter_or_pager')
+        return ids
+
+    try:
+        probe = frame.evaluate_handle(_NEXT_PROBE, dict(day=log['day'], span=before[0], ids=before[2]))
+        ids = sample('before')
+        require(trace['before']['enabled'] and trace['before']['range'] == before[0]
+                and ids == before[2], 'wrong_date_filter_or_pager')
+        frame.locator('.ct-pager').get_by_role('button', name='Next', exact=True).click(
+            timeout=_remaining(deadline))
+        current = sample('returned')
+        after = trace['returned']
+        if after['missed'] and after['enabled'] and after['range'] == before[0] and current == ids:
+            _remaining(deadline)
+            trace['activated'] = probe.evaluate('p => p.recover()')
+            sample('checked')
+        _wait_table(frame, log, i, expect, [t for pair in ids for t in pair], deadline)
+        page.wait_for_timeout(450)
+        settled_ids = sample('settled')
+        settled = trace['settled']
+        require(settled['clicks'] == 1 and settled['enabled'] is not None, 'wrong_date_filter_or_pager')
+        return settled['range'], settled_ids, not settled['enabled']
+    except Exception:
+        if probe is not None:
+            try:
+                sample('failure')
+            except Exception:
+                pass  # Retain the original failure, including timeout eligibility.
+        raise
+    finally:
+        if probe is not None:
+            try:
+                probe.evaluate('p => p.close()')
+                probe.dispose()
+            except Exception:
+                pass  # A detached document also disposes its listeners.
+
+
 def capture(page, day, folder, log, frame=None, page_signatures=None):
     log.setdefault('day',day)
     if frame is None: frame=open_table(page,log)
@@ -162,33 +317,29 @@ def capture(page, day, folder, log, frame=None, page_signatures=None):
     seen = set()
     for i in range(1,21):
         expect = len(seen)+1
-        mark(log,'first_row',i)
-        deadline=time.monotonic()+30
-        frame.locator("table.ct-t tbody tr").first.wait_for(timeout=30000)
-        if i>1 or frame.locator(".ct-pager").count():
-            mark(log,'page_range',i)
-            frame.locator(".ct-pager .ct-page-range").filter(has_text=re.compile(rf"^{expect}[–-]")).wait_for(timeout=30000)
-        # Filters and range can change before the old rows are replaced.
-        # Wait for the old page to leave without clicking Next a second time.
-        old=previous if i==1 else [t for pair in ids for t in pair]
-        if old:
-            frame.wait_for_function('old=>{const xs=Array.from(document.querySelectorAll("table.ct-t tbody tr [data-tid]"),x=>x.dataset.tid);return xs.length>0 && JSON.stringify(xs)!==JSON.stringify(old)}',arg=old,timeout=max(1,int((deadline-time.monotonic())*1000)))
-        page.wait_for_timeout(450)
+        if i == 1:
+            _wait_table(frame, log, i, expect, previous, time.monotonic()+30)
+            page.wait_for_timeout(450)
+        else:
+            settled = _advance(page, frame, log, i, expect, before)
         mark(log,'active_frame',i)
         require(choose(page) is frame, "active_frame_changed")
         mark(log,'table_state',i)
         before = state(frame,day)
         span, rows, ids, last = before
+        if i > 1:
+            require(settled == (span, ids, last), 'changed_during_save')
         if i==1 and previous:
             prior_pairs={frozenset(pair) for pair in zip(previous[::2],previous[1::2])}
             require(not any(frozenset(pair) in prior_pairs for pair in ids),"unchanged_table")
+        keys = {tuple(sorted(x)) for x in ids}
+        require(len(keys)==len(rows) and not keys.intersection(seen), "overlap")
         if page_signatures is not None:
             # A paginated date finishes on its last page. A stale first page
             # after the switch can differ from that last page yet still be old.
-            signature=hashlib.sha256(json.dumps([ids,rows]).encode()).digest()
+            # A score repaint or row reorder does not establish a new slate.
+            signature=frozenset(keys)
             require(page_signatures.setdefault(signature,day)==day,"unchanged_table")
-        keys = {tuple(sorted(x)) for x in ids}
-        require(len(keys)==len(rows) and not keys.intersection(seen), "overlap")
         single = i==1 and not span and last is None and 0<len(rows)<=25
         require(single or 0<len(rows)<=25 and (last or len(rows)==25) and
                 span.replace("–","-")==f"{expect}-{expect+len(rows)-1}", "page_gap_or_size")
@@ -233,8 +384,6 @@ def capture(page, day, folder, log, frame=None, page_signatures=None):
         if last:
             require(len(seen)>0 and state(frame,day)==before, "unstable_terminal")
             return len(seen)
-        mark(log,'next_page',i)
-        frame.locator(".ct-pager").get_by_role("button",name="Next",exact=True).click()
     raise ValueError("page_limit")
 
 

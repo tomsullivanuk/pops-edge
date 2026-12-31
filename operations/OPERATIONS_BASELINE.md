@@ -23,6 +23,29 @@ Launch times describe opportunities to run. Receipts establish what happened. la
 
 The NCAA collection window is half-open from 2026-12-22 22:00 UTC to 2027-04-06 05:00 UTC. Registry inspection begins December 25 Central. NFL regular-season polling ends January 20 and periodic work stops February 22 Central. Keep distinct postseason schedules, market identities and kickoff cutoffs.
 
+## COOPER page transitions
+
+Each saved page remains diagnostic until the usual verification and import.
+For paginated tables, `diagnostic.transitions` records the expected position,
+elapsed milliseconds, active frame and document checks, filters, range, Next
+state, pointer and click observations, and a digest of the ordered team IDs.
+A returned browser action alone cannot distinguish a missed click from a
+delivered click with no update.
+
+Within one 30-second click and wait budget, allow one in-document activation
+only when the same pointer pressed the original Next and released on its
+replacement, the original detached, no click was observed, and the same
+document still has the unchanged saved view. A delivered click gets no replay.
+Require one observed Next click, an exact contiguous range and fresh identities
+before saving. A whole page of identical matchups across dates is ambiguous
+even after a repaint or reorder. Preserve partial failures and normal retry
+eligibility. The in-page action never starts another capture.
+
+For the optional DOM regression, inject a fresh blank Playwright Chromium page
+with a disposable profile and network denied into
+`tests.cooper_pagination_browser.exercise(page)`. It uses only synthetic
+iframe markup, real snapshot readback, and a deliberate 30-second timeout.
+
 ## Offline boundaries
 
 Use separate private copies for state, inputs, output archives and lock files. Supply mock transports, a test clock where supported, and recording callbacks for sends, mirrors, preload, restart, browser and workflow actions. Native Swift sources are separate helpers. Only their self-tests belong in offline validation. No commands here install a service or pair an account.

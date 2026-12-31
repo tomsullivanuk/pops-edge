@@ -16,6 +16,7 @@ import cooper_inbox as inbox
 import cooper_capture as c
 import cooper_retry as retry
 import cooper_watch as watch
+import cooper_window as window
 
 class Frame:
     def __init__(self,show):
@@ -233,10 +234,31 @@ class Transitions(unittest.TestCase):
         self.last=('26–26',[['score']],[['25','B']],True)
         self.page.context.new_cdp_session.return_value.send.return_value={'data':'fixture'}
 
-    def run_capture(self):
+        self.probe=self.frame.evaluate_handle.return_value
+        self.returned=dict(clicks=1,missed=False)
+        self.recoveries=0
+        self.probe.evaluate.side_effect=self.evaluate
+        self.ranges=self.other.filter.return_value.wait_for
+
+    def evaluate(self, js):
+        if 'recover()' in js:
+            self.recoveries+=1
+            return True
+        if 'sample()' in js:
+            values=dict(date='2026-12-29',conference_clear=True,range=self.first[0],ids=self.first[2],
+                        enabled=True,clicks=0,missed=False)
+            if self.other.get_by_role.return_value.click.called:
+                values.update(self.returned)
+                if self.recoveries:
+                    values.update(clicks=1,missed=False)
+                if self.ranges.call_count==2 and not self.ranges.side_effect:
+                    values.update(range=self.last[0],ids=self.last[2],enabled=False)
+            return values
+
+    def run_capture(self, signatures=None):
         with patch.object(c,'state',side_effect=[self.first,self.first,self.last,self.last,self.last]), patch.object(
                 c,'choose',return_value=self.frame), patch.object(c,'verify'):
-            return c.capture(self.page,'2026-12-29',self.folder,self.log,self.frame)
+            return c.capture(self.page,'2026-12-29',self.folder,self.log,self.frame,signatures)
 
     def test_changed_date_and_second_page(self):
         self.assertEqual(self.run_capture(),26)
@@ -266,3 +288,131 @@ class Transitions(unittest.TestCase):
         self.date.select_option.assert_not_called()
         self.other.get_by_role.return_value.click.assert_called_once()
         self.assertEqual(len(self.log['pages']),1)
+
+    def test_missed_click_one_recovery(self):
+        self.returned=dict(clicks=0,missed=True)
+        self.assertEqual(self.run_capture(),26)
+        self.assertEqual(self.recoveries,1)
+        self.other.get_by_role.return_value.click.assert_called_once()
+        trace,=self.log['diagnostic']['transitions']
+        self.assertTrue(trace['activated'])
+        self.assertEqual(trace['before']['ids_sha256'],trace['returned']['ids_sha256'])
+        self.assertNotEqual(trace['before']['ids_sha256'],trace['settled']['ids_sha256'])
+        self.assertEqual(trace['settled']['range'],'26–26')
+        self.assertNotIn('ids',trace['before'])
+        self.assertEqual([p['positions'] for p in self.log['pages']],['1–25','26–26'])
+
+    def test_delayed_and_split_updates_do_not_reclick(self):
+        self.returned.update(range=self.last[0])  # Range already changed, IDs still old.
+        self.assertEqual(self.run_capture(),26)
+        self.assertEqual(self.recoveries,0)
+        self.other.get_by_role.return_value.click.assert_called_once()
+        self.probe.dispose.assert_called_once()
+
+    def test_stall_preserves_retry_stage_and_original_page(self):
+        self.ranges.side_effect=[None,TimeoutError]
+        with self.assertRaises(TimeoutError):
+            self.run_capture()
+        c.finish_trace(self.log,'failed','TimeoutError')
+        d=self.log['diagnostic']
+        self.assertTrue(retry.timeout(d))
+        self.assertEqual((d['stage'],d['page']),('page_range',2))
+        self.assertEqual(d['transitions'][0]['failure']['range'],'1–25')
+        self.assertEqual(self.recoveries,0)
+        self.assertEqual(len(self.log['pages']),1)
+        self.assertFalse((self.folder/'COOPER-2026-12-29-02.mhtml').exists())
+
+    def test_unobserved_click_is_not_evidence_of_a_miss(self):
+        self.returned=dict(clicks=0,missed=False)
+        self.ranges.side_effect=[None,TimeoutError]
+        with self.assertRaises(TimeoutError):
+            self.run_capture()
+        self.assertEqual(self.recoveries,0)
+
+    def test_failed_recovery_uses_one_deadline(self):
+        self.returned=dict(clicks=0,missed=True)
+        self.ranges.side_effect=[None,TimeoutError]
+        def clock():
+            return 25 if self.other.get_by_role.return_value.click.called else 0
+        with patch.object(c.time,'monotonic',side_effect=clock):
+            with self.assertRaises(TimeoutError):
+                self.run_capture()
+        self.assertEqual(self.recoveries,1)
+        self.assertLessEqual(self.ranges.call_args.kwargs['timeout'],6000)
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_wrong_date_blocks_recovery(self):
+        self.returned=dict(date='2027-01-02',missed=True,clicks=0)
+        with self.assertRaisesRegex(ValueError,'wrong_date_filter_or_pager'):
+            self.run_capture()
+        self.assertEqual(self.recoveries,0)
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_changed_conference_blocks_recovery(self):
+        self.returned=dict(conference_clear=False,missed=True,clicks=0)
+        with self.assertRaisesRegex(ValueError,'wrong_date_filter_or_pager'):
+            self.run_capture()
+        self.assertEqual(self.recoveries,0)
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_double_click_cannot_authorize_a_snapshot(self):
+        self.returned=dict(clicks=2,missed=False)
+        with self.assertRaisesRegex(ValueError,'wrong_date_filter_or_pager'):
+            self.run_capture()
+        self.assertEqual(self.recoveries,0)
+        self.page.context.new_cdp_session.return_value.send.assert_called_once()
+
+    def test_stale_frame_no_reactivation(self):
+        self.returned=dict(missed=True,clicks=0)
+        def active(page):
+            return Mock() if self.other.get_by_role.return_value.click.called else self.frame
+        with patch.object(c,'choose',side_effect=active):
+            with self.assertRaisesRegex(ValueError,'active_frame_changed'):
+                c._advance(self.page,self.frame,dict(day='2026-12-29'),2,26,self.first)
+        self.assertEqual(self.recoveries,0)
+
+    def test_skip_fails_without_second_snapshot(self):
+        self.last=('51–51',*self.last[1:])
+        with self.assertRaisesRegex(ValueError,'page_gap_or_size'):
+            self.run_capture()
+        self.page.context.new_cdp_session.return_value.send.assert_called_once()
+
+    def test_reversed_duplicate_after_recovery(self):
+        self.returned=dict(missed=True,clicks=0)
+        self.last[2][0]=['B','1']
+        with self.assertRaisesRegex(ValueError,'overlap'):
+            self.run_capture()
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_prior_dates_page_cannot_be_reused(self):
+        signatures={}
+        self.assertEqual(self.run_capture(signatures),26)
+        self.assertEqual(len(signatures),2)
+        for key in signatures:
+            signatures[key]='2027-01-02'
+        self.first[1][0]=['changed score']
+        self.first[2].reverse()
+        self.log=dict(pages=[])
+        with self.assertRaisesRegex(ValueError,'unchanged_table'):
+            self.run_capture(signatures)
+        self.assertFalse(self.log['pages'])
+
+    def test_future_failure_reports_active_frame_and_preserves_trace(self):
+        today=dt.datetime.now(c.CT).date()
+        tomorrow=(today+dt.timedelta(days=1)).isoformat()
+        self.log['day']=today.isoformat()
+        opening=Mock()
+        self.frame.evaluate.return_value=dict(date=tomorrow,rows=25,range='1–25')
+        def fail(page,day,target,m,frame,signatures):
+            c.mark(m,'page_range',2)
+            m['diagnostic']['transitions']=[dict(page=2)]
+            raise TimeoutError
+        with patch.object(c,'open_table',return_value=opening), patch.object(
+                window,'dates',return_value=[tomorrow]), patch.object(
+                c,'choose',return_value=self.frame), patch.object(c,'capture',side_effect=fail):
+            window.collect(self.page,today.isoformat(),self.folder,self.log,only={tomorrow})
+        entry=self.log['future'][tomorrow]
+        self.assertEqual(entry['at_failure']['date'],tomorrow)
+        self.assertEqual(entry['diagnostic']['transitions'],[dict(page=2)])
+        self.assertTrue(retry.timeout(entry['diagnostic']))
+        opening.evaluate.assert_not_called()
