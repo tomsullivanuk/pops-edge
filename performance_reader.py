@@ -184,6 +184,7 @@ body.pe-site{margin:0;background:#f3f6f9}
 @media(max-width:820px){.pe-head .pe-areas svg,.pe-sport,.pe-version{display:none}}
 @media(max-width:730px){
 .pe-wrap,.pe-site main.pe-content{padding:0 12px}.pe-site main.pe-content{margin:16px auto}
+.pe-line{flex-wrap:wrap}.pe-head .pe-sports{flex-wrap:wrap;padding-bottom:10px}
 .pe-brand{gap:7px;height:66px}.pe-brand b{font-size:18px}.pe-brand .brand-mark{width:32px}
 .pe-head .pe-sports{font-size:12px;gap:7px}.pe-head .pe-areas{font-size:13px;gap:0 14px}
 .pe-head .pe-areas a,.pe-head .pe-areas button{padding:7px 1px 9px}

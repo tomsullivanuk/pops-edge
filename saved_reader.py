@@ -143,6 +143,10 @@ def make_handler(config, *, actions=None, enable_nfl=False, cache=False, operati
                     data = data.replace(b'</body>', nfl_predictions.COMPARE_JS.encode()+b'</body>')
                 else:
                     data = data.replace(b'</header>', b'</header><p>Saved reader. NFL actions disabled.</p>', 1)
+            if status == 200 and kind.startswith('text/html') and config.ncaa is None:
+                if isinstance(data, str):
+                    data = data.encode()
+                data = re.sub(rb'<a href="/(?:performance/)?ncaa"[^>]*>NCAA</a>', b'', data)
             return super().send(status, data, kind)
 
         def do_GET(self):
