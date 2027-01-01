@@ -243,7 +243,10 @@ class Workflow:
         config={}
         try:
             config=self.performance_config()
-            raw,name,file_time=self.file_bytes(payload.get('forecast'),'.xlsx',with_time=True)
+            from elway_admission import Admission, workbook_is_current
+            forecast = payload.get('forecast')
+            if not isinstance(forecast, Admission):
+                raw,name,file_time=self.file_bytes(forecast,'.xlsx',with_time=True)
             activity,activity_name=self.file_bytes(payload.get('activity'),'.csv')
             target=payload.get('performance_week','auto' if config['enabled'] else None);retry=payload.get('retry_missing',False)
             if type(retry) is not bool:raise ValueError('Invalid retry selection')
@@ -252,7 +255,21 @@ class Workflow:
             elif target is not None or retry:
                 raise ValueError(config['message'])
             attempt=self.data/'refreshes'/uuid.uuid4().hex
-            source.write_once(attempt/'started.json',source.encode(dict(at=kalshi.utc(),forecast_sha256=source.digest(raw),activity_sha256=source.digest(activity),scope='all workbook weeks',**({'automatic_inputs':automatic_inputs,'selection_rule':'latest-local-modification-time-v1'} if automatic_inputs else {}))))
+            provenance = {}
+            if isinstance(forecast, Admission):
+                if not config['enabled'] or not automatic_inputs or target != 'auto' or retry:
+                    raise ValueError('ELWAY admission requires automatic performance selection')
+                raw, name, proof = forecast.prepare(self, attempt, activity)
+                file_time = None
+                provenance = dict(elway_receipt=proof, automatic_inputs=automatic_inputs,
+                                  selection_rule=proof['rule'])
+            elif automatic_inputs:
+                if not workbook_is_current(self.data, raw):
+                    raise ValueError('Inbox workbook is not newer than the admitted ELWAY release. Use explicit selection for manual recovery.')
+                provenance = dict(automatic_inputs=automatic_inputs, selection_rule='latest-local-modification-time-v1')
+            source.write_once(attempt/'started.json', source.encode(dict(
+                at=kalshi.utc(), forecast_sha256=source.digest(raw), activity_sha256=source.digest(activity),
+                scope='all workbook weeks', **provenance)))
             self.status=dict(state='running',message='Checking the selected files…')
             threading.Thread(target=self.run,args=(raw,name,activity,attempt,target,retry,file_time),daemon=True).start()
             return self.status

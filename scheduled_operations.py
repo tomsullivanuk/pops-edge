@@ -85,7 +85,7 @@ def heartbeat_tick(support, state, *, clock, send):
         heartbeat.tick(heartbeat.load(path), support, clock(), send, lambda s: heartbeat.save(s, path))
 
 
-def shadow_tick(now, action):
-    # The installed shell guard follows the Mini calendar through January 11.
-    if now.astimezone(CT).date() < datetime(2027, 1, 12).date():
+def shadow_tick(now, action, *, travel=False):
+    # The installed shell guard must match the selected window at cutover.
+    if now.timestamp() < (phone_alerts.TRAVEL_STOP if travel else phone_alerts.STOP):
         return action()

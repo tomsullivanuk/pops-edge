@@ -79,7 +79,7 @@ def probability(value):
     return float(Decimal(value[:-1]) / 100)
 
 
-def convert(snapshot):
+def workbook(snapshot):
     lines = [line.strip() for line in snapshot["text"].splitlines()]
     def single(pattern):
         found = [line for line in lines if re.fullmatch(pattern, line)]
@@ -108,7 +108,11 @@ def convert(snapshot):
     sheet.append([single("Updated .*")])
     buf = BytesIO()
     book.save(buf)
-    result = parse(buf.getvalue())
+    return buf.getvalue()
+
+
+def convert(snapshot):
+    result = parse(workbook(snapshot))
     require(snapshot["weeks"] == ["All weeks"] + [f"Week {w}" for w in result["weeks"]],
             "incomplete week selection")
     at = datetime.fromisoformat(result["updated_at"])

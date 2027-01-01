@@ -80,26 +80,47 @@ class Watch:
         from nfl_inbox import newest
         selected=newest(files)
         f=selected["forecast"]
+        opt_in = self.state/'elway-auto.json'
+        enabled = opt_in.exists() or opt_in.is_symlink()
+
+        def idle(message):
+            if enabled:
+                from elway_admission import tick
+                return tick(self, generate)
+            return "Watching", f["name"] + message
+
+        if enabled and f["state"] != "ready":
+            if f["state"]=="not_downloaded":
+                prepare(w.inbox,{"forecast":f})
+            return idle("")
         if f["state"]!="ready":
             if f["state"]=="not_downloaded": prepare(w.inbox,{"forecast":f})
             self.pending=None
             return "Attention",f["message"]
         name,key=f["name"],f["fingerprint"]
-        if key in base["known"]: return "Watching",name+" · present at activation"
+        if key in base["known"]: return idle(" · present at activation")
         claim=self.state/(key+".json")
         if claim.exists():
             matched=[p for p in (w.data/"refreshes").glob("*/started.json") if refresh_key(w.data, p)==key]
             if not matched or not max(matched,key=lambda p:read(p)["at"]).with_name("complete.json").exists():
+                if enabled:
+                    status, detail = idle("")
+                    if status != "Watching":
+                        return status, detail
                 return "Review",name+" · interrupted or failed, retry manually"
-            return "Watching",name+" · processed"
+            return idle(" · processed")
         if (w.data/"forecasts/sources"/key).exists():
-            return "Watching",name+" · already seen"
+            return idle(" · already seen")
         if not name.lower().startswith("elway") or f["modified_ns"]<=base["baseline"] or f["modified_ns"]>time.time_ns():
             return "Review",name+" · check filename or saved time"
         a=selected["activity"]
         if a["state"]!="ready":
             if a["state"]=="not_downloaded": prepare(w.inbox,{"activity":a})
             return "Attention","Kalshi activity · "+a["message"]
+        if enabled:
+            from elway_admission import workbook_is_current, load
+            if not workbook_is_current(w.data, load(paths[f['id']])):
+                return idle("")
         signature=(key,f["modified_ns"],f["id"],a["fingerprint"],a["id"])
         if signature!=self.pending:
             self.pending=signature
@@ -228,6 +249,9 @@ def nfl(w,rows,cut):
         t=stamp(start["at"])
         fs=start.get("automatic_inputs",{})
         name=fs.get("forecast",{}).get("name","Manual selection")
+        if 'elway_receipt' in start:
+            receipt = start['elway_receipt']
+            name = 'ELWAY All weeks · published ' + receipt['published'] + ' · observed ' + receipt['observed']
         for result in ("complete","partial","failed"):
             p=path.with_name(result+".json")
             if p.exists():

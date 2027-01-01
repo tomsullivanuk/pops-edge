@@ -15,6 +15,17 @@ ACTIONS = SINGLE | {"NFL writer","NCAA writer","NFL public read","NCAA market re
                     "ESPN schedule","Notification"}
 BASE = datetime.fromisoformat("2026-12-22T18:25:00-05:00").timestamp()
 STOP = datetime(2027,1,12,tzinfo=CT).timestamp()
+TRAVEL_STOP = datetime(2027,2,2,tzinfo=CT).timestamp()
+
+
+def elway_due(now):
+    local_time = datetime.fromtimestamp(now, CT)
+    return max(slot.timestamp()
+               for day in (local_time, local_time-timedelta(days=1))
+               for hour in (8,12,16,20)
+               for slot in [day.replace(hour=hour, minute=37, second=0, microsecond=0)]
+               if slot.timestamp() <= now-900)
+
 DAY = 86400
 
 def require(test):
@@ -163,6 +174,10 @@ def validated(folder, start, now):
 def shadow(root,now,publications):
     directory = root/"ELWAY-shadow"
     require(directory.is_dir())
+    travel = directory/'travel-through-feb1.json'
+    extended = travel.exists() or travel.is_symlink()
+    if extended:
+        require(not travel.is_symlink() and read(travel)==dict(stop=TRAVEL_STOP))
     latest = 0
     bad = False
     for folder in sorted(directory.glob("20*")):
@@ -182,15 +197,12 @@ def shadow(root,now,publications):
             if pub > BASE:
                 label = {"revision":"Forecasts or coverage changed","timestamp-only":"Timestamp only",
                          "unchanged":"Same as the preceding capture"}[status]
-                publications.setdefault(str(pub),f"{local(pub)} • {count} games. {label}. Save a new All weeks workbook for comparison.")
+                publications.setdefault(str(pub),f"{local(pub)} • {count} games. {label}. Check ELWAY inbox for import and comparison status.")
         except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError,AttributeError):
             bad = True
-    if now >= STOP:
+    if now >= (TRAVEL_STOP if extended else STOP):
         return {"ELWAY shadow":None} if bad else {}
-    t = datetime.fromtimestamp(now,CT)
-    due = max(d.replace(hour=h,minute=37,second=0,microsecond=0).timestamp()
-              for d in (t,t-timedelta(days=1)) for h in (8,12,16,20)
-              if d.replace(hour=h,minute=37,second=0,microsecond=0).timestamp()<=now-900)
+    due = elway_due(now)
     if bad or latest < due-60:
         return {"ELWAY shadow":"A scheduled check is missing, failed or unverified. Check the Mini. Publication status is uncertain."}
     return {}
