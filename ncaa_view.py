@@ -66,7 +66,7 @@ def game_probabilities(cells, position, scoring):
     return result
 
 
-def imported(folder, day, summary, now, scoring=False):
+def imported(folder, day, summary, now, scoring=False, *, source_games=None):
     check(re.fullmatch(day + r"-[a-f0-9]{10}", folder.name) and not folder.is_symlink())
     r = read(folder / "latest.json")
     check(r["session"] == folder.name and r["authority"] == "diagnostic only"
@@ -103,6 +103,8 @@ def imported(folder, day, summary, now, scoring=False):
             if proof:
                 # Use only the schedule identities already verified against this exact archive.
                 a,b=proof['links'][len(rows)]['locations']
+            elif source_games is not None and not scoring:
+                source_games.append(g)
             c = g["cells"]
             check(len(c) == 8 and g["position"] == len(rows)+1 and a and b and key(a)!=key(b))
             probabilities = game_probabilities(c, g["position"], scoring)
@@ -119,7 +121,7 @@ def imported(folder, day, summary, now, scoring=False):
     return received, rows, len(hashes)
 
 
-def registry_for(pilot, digest):
+def registry_for(pilot, digest, *, unique=False):
     check(re.fullmatch("[a-f0-9]{64}", digest))
     folder = pilot/"archive"/"registries"
     check(not folder.is_symlink())
@@ -130,7 +132,11 @@ def registry_for(pilot, digest):
     check(not path.is_symlink())
     raw = path.read_bytes()
     check(hashlib.sha256(raw).hexdigest()==digest)
-    return {item["espn_id"]:item for item in csv.DictReader(raw.decode().splitlines())}
+    rows = list(csv.DictReader(raw.decode().splitlines()))
+    registry = {item["espn_id"]:item for item in rows}
+    if unique:
+        check(len(rows)==len(registry)==len({r["program_id"] for r in rows}))
+    return registry
 
 
 def selected_review(events, registry):
@@ -261,9 +267,67 @@ def advance_observation(root,day,now):
     return None,[],warning or ('No capture yet','')
 
 
+def schedule_candidates(teams, day, events, games, *, game_day=False):
+    """Yield only unique ordered pairs, respecting provider-specific bindings."""
+    from collections import Counter
+    sides = ("away", "home")
+    def names(e):
+        return tuple(key(e[s]["location"]) for s in sides)
+
+    # COOPER IDs are source-specific. Never use a broad text substitution.
+    aliases=read(Path(__file__).with_name('cooper_names.json'))
+    by_id={row['tid']:row for row in aliases}
+    check(len(by_id)==len(aliases)==len({row['id'] for row in aliases}))
+    titles={row['title'] for row in aliases}
+    bound_ids=set(row["id"] for row in aliases)
+    def resolved(t):
+        _,tid,title=t
+        a=by_id.get(tid)
+        if a is None:
+            return '' if title in titles else key(title)
+        reg=teams.get(a['id'])
+        if (title!=a['title'] and not (game_day and title==a['location'])):
+            return ''
+        if (not reg or a['program']!=reg['program_id']
+                or a['location']!=reg['location']):
+            return ''
+        return key(a['location'])
+
+    def alias_agreement(t,side,event):
+        a=by_id.get(t[1])
+        if not a:
+            return not game_day or event[side]['id'] not in bound_ids
+        # A shared campus name is insufficient for a future Columbia College.
+        if a['title']=='Columbia College' and (event['id']!=a['event'] or day!=a['date']):
+            return False
+        return event[side]['id']==a['id'] and event[side]['program_id']==a['program']
+
+    lookup=Counter(key(t['location']) for t in teams.values())
+    by_pair=Counter(tuple(sorted(names(e))) for e in events)
+    forecast_pairs=Counter(tuple(sorted(resolved(t) for t in g['teams'])) for g in games)
+    provider_ids=Counter(t[1] for g in games for t in g['teams'])
+    provider_names=Counter(resolved(t) for g in games for t in g['teams'])
+    for index,g in enumerate(games):
+        if game_day and (tuple(t[0] for t in g['teams'])!=sides or type(g['neutral']) is not bool
+                         or any(not t[1] for t in g['teams'])):
+            continue
+        order=tuple(resolved(t) for t in g['teams'])
+        k=tuple(sorted(order))
+        if (forecast_pairs[k]!=1 or by_pair[k]!=1 or order[0]==order[1]
+                or any(not name or lookup[name]!=1 or provider_names[name]!=1 for name in order)
+                or any(provider_ids[t[1]]!=1 for t in g['teams'])):
+            continue
+        current=[e for e in events if names(e)==order and e['neutral'] is g['neutral']]
+        if len(current)!=1:
+            continue
+        event=current[0]
+        if not all(alias_agreement(t,side,event) for t,side in zip(g['teams'],sides,strict=True)):
+            continue
+        yield index,event
+
+
 def advance_links(pilot,day,now,events,teams,games):
     """Only link unique ordered opponents still on the original schedule."""
-    from collections import Counter
     sides=('away','home')
     label='schedule-'+day
     def names(e):
@@ -281,52 +345,12 @@ def advance_links(pilot,day,now,events,teams,games):
                         and e[s]['program_id'] and e[s]['name']==teams[e[s]['id']]['display_name']
                         and e[s]['location']==teams[e[s]['id']]['location'] for s in sides))
 
-    # COOPER IDs are source-specific. Never use a broad text substitution.
-    aliases=read(Path(__file__).with_name('cooper_names.json'))
-    by_id={row['tid']:row for row in aliases}
-    check(len(by_id)==len(aliases)==len({row['id'] for row in aliases}))
-    titles={row['title'] for row in aliases}
-    def resolved(t):
-        _,tid,title=t
-        a=by_id.get(tid)
-        if a is None:
-            return '' if title in titles else key(title)
-        reg=teams.get(a['id'])
-        if (a['title']!=title or not reg or a['program']!=reg['program_id']
-                or a['location']!=reg['location']):
-            return ''
-        return key(a['location'])
-
-    def alias_agreement(t,side,event):
-        a=by_id.get(t[1])
-        if not a:
-            return True
-        # A shared campus name is insufficient for a future Columbia College.
-        if a['title']=='Columbia College' and (event['id']!=a['event'] or day!=a['date']):
-            return False
-        return event[side]['id']==a['id'] and event[side]['program_id']==a['program']
-
-    lookup=Counter(key(t['location']) for t in teams.values())
-    by_pair=Counter(pair(e) for e in events)
-    forecast_pairs=Counter(tuple(sorted(resolved(t) for t in g['teams'])) for g in games)
-    provider_ids=Counter(t[1] for g in games for t in g['teams'])
-    provider_names=Counter(resolved(t) for g in games for t in g['teams'])
     prior_schedule=None
     first_receipt=instant(games[0]['received'])
     links={}
-    for g in games:
-        order=tuple(resolved(t) for t in g['teams'])
-        k=tuple(sorted(order))
-        if (forecast_pairs[k]!=1 or by_pair[k]!=1 or order[0]==order[1]
-                or any(not name or lookup[name]!=1 or provider_names[name]!=1 for name in order)
-                or any(provider_ids[t[1]]!=1 for t in g['teams'])):
-            continue
-        current=[e for e in events if names(e)==order and e['neutral'] is g['neutral']]
-        if len(current)!=1:
-            continue
-        event=current[0]
-        if not all(alias_agreement(t,side,event) for t,side in zip(g['teams'],sides,strict=True)):
-            continue
+    for index,event in schedule_candidates(teams,day,events,games):
+        g=games[index]
+        k=pair(event)
         receipt=instant(g['received'])
         # Pages can arrive seconds apart. Use the schedule at the first
         # page of this observation, then require compatibility with today's.
@@ -520,7 +544,38 @@ def collection_messages(report, day, events):
     return [m+("." if n==1 else f" ({n} cases).") for m,n in counts.items()]
 
 
-def market(pilot, day, received, rows, alerts):
+def game_day_matches(folder, day, registry, events, source_games):
+    """Bind ordinary imports to the saved men's schedule at observation time."""
+    from collections import Counter
+    from urllib.parse import parse_qs, urlsplit
+
+    receipt = read(folder / ("schedule-"+day+".json"))
+    url = urlsplit(receipt["url"])
+    check(receipt["status"]==200 and url.scheme=="https" and url.netloc=="site.api.espn.com"
+          and url.path=="/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard"
+          and parse_qs(url.query).get("dates")==[day.replace("-", "")])
+
+    def opponents(e):
+        return frozenset((e["away"]["id"], e["home"]["id"]))
+    pairs = Counter(opponents(e) for e in events)
+    matches = {}
+    for i, event in schedule_candidates(registry, day, events, source_games, game_day=True):
+        if (not event["id"] or pairs[opponents(event)]!=1
+                or instant(event["observed"])!=instant(receipt["received"])):
+            continue
+        for side in ("away", "home"):
+            actual = event[side]
+            reg = registry.get(actual["id"])
+            if (not reg or not re.fullmatch(r"MBB-[0-9]{4}", reg["program_id"])
+                    or actual["location"]!=reg["location"]
+                    or actual["name"]!=reg["display_name"] or actual["program_id"]!=reg["program_id"]):
+                break
+        else:
+            matches[i] = event
+    return matches
+
+
+def market(pilot, day, received, rows, alerts, source_games):
     # Use one hourly snapshot for the entire slate. Never shop for an older successful quote.
     runs = []
     for folder in (pilot/"archive").glob("*-*"):
@@ -546,17 +601,30 @@ def market(pilot, day, received, rows, alerts):
         alerts.append("ESPN schedule for this date is missing or inconsistent. Showing COOPER forecasts only.")
         return "Unavailable", None
     try:
-        registry = registry_for(pilot, report["registry_sha256"])
+        registry = registry_for(pilot, report["registry_sha256"], unique=bool(source_games))
     except BAD:
         alerts.append("Pops’ Edge could not verify its team registry. Showing COOPER forecasts only.")
         return "Unavailable", None
-    for row in rows:
+    if source_games:
+        with verifying("The saved ESPN schedule or team identities could not be verified."):
+            label = "schedule-"+day
+            check(label not in report.get("blocked_schedules", []) and not any(
+                issue["source"] in (day, label, "schedule") or issue["source"].startswith(label+"[")
+                for issue in report["issues"]))
+            matches = game_day_matches(folder, day, registry, events, source_games)
+    for index, row in enumerate(rows):
         with verifying("The saved ESPN matchup or tipoff could not be verified."):
-            matches = [e for e in events if [key(e[s]["location"]) for s in ("away","home")]
-                       == [key(row["a"]),key(row["b"])]]
-            if len(matches)!=1:
-                continue
-            e = matches[0]
+            if source_games:
+                if index not in matches:
+                    continue
+                e = matches[index]
+            else:
+                # Date proofs already supplied the validated locations.
+                candidates = [e for e in events if [key(e[s]["location"]) for s in ("away","home")]
+                              == [key(row["a"]),key(row["b"])]]
+                if len(candidates)!=1:
+                    continue
+                e = candidates[0]
             tip = instant(e["tip"])
             check(last<=instant(e["observed"])<=end and tip.astimezone(ZoneInfo("America/New_York")).date().isoformat()==day)
             for i,side in enumerate(("away","home")):
@@ -624,7 +692,8 @@ def snapshot(root, day, now):
                 state["alerts"].append("No COOPER import recorded for this date.")
             return state
         name, = names
-        received, rows, pages = imported(store/name,day,sessions[name],now)
+        source_games = []
+        received, rows, pages = imported(store/name,day,sessions[name],now,source_games=source_games)
         check(rows and pages)
         state.update(rows=rows,pages=pages,received=clock(received))
         excluded = sum(bool(row.get("withheld")) for row in rows)
@@ -647,7 +716,7 @@ def snapshot(root, day, now):
     try:
         import copy
         linked = copy.deepcopy(rows)
-        stamp, count = market(root/"NCAA-pilot-202612",day,received,linked,state["alerts"])
+        stamp, count = market(root/"NCAA-pilot-202612",day,received,linked,state["alerts"],source_games)
         if count is None:
             return state
         state.update(rows=linked,quote=stamp,events=count)
