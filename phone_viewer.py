@@ -68,9 +68,12 @@ def render(snapshot, now):
         pieces.append('<section><h2>' + league + '</h2>')
         for _, label, minutes in items:
             state, received = next(rows)
-            if state == 'Healthy' and (stale or now - received >= minutes * 60):
-                state = 'Stale'
+            overdue = received is not None and (stale or now - received >= minutes * 60)
             when = clock(received) if received else 'No verified time'
+            if overdue and state == 'Healthy':
+                state = 'Stale'
+            elif overdue:
+                when += ' · Stale'
             pieces.append(f'<div><span>{label}<time>{when}</time></span>'
                           f'<b class="{state}">{state}</b></div>')
         pieces.append('</section>')

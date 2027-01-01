@@ -30,6 +30,7 @@ class Projection(unittest.TestCase):
         self.assertIn('Attention', page)
         self.assertIn('Unavailable', page)
         self.assertIn(b'Stale snapshot', phone_viewer.render(data, now+300))
+        self.assertIn(' · Stale', phone_viewer.render(data, now+300).decode())
         with self.assertRaises(ValueError):
             phone_viewer.render(data, now+3600)
         data['rows'][0][0] = '<script>'
