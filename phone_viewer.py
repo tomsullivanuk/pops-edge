@@ -91,7 +91,7 @@ def card(g):
     if kind not in ('Regular','Postseason'):
         values = f'{source} {pct(g["model"])} · ' + values
     return (f'<details><summary>{g["away"]} vs {g["home"]}{line}'
-            f'<time>{when} · {kind}</time></summary><p>Home · {g["home"]}</p>'
+            f'<time>{when} · {kind}</time></summary><p>Second listed · {g["home"]}</p>'
             f'<p>{values}</p></details>')
 
 
@@ -117,6 +117,10 @@ def panels(sport, part):
             continue
         if part['limited']:
             yield '<p>Limited coverage · some saved records or sources are unavailable.</p>'
+        if part['warning']=='calendar':
+            yield '<p>Calendar coverage is unverified. The number of missing games is unknown.</p>'
+        if part['warning']=='week2':
+            yield '<p>2026 Week 2 uses the September 9 ELWAY release. The September 17 workbook failed time validation and is excluded.</p>'
         if part['total'] > len(part['rows']):
             yield f'<p>Showing the latest {len(part["rows"])} of {part["total"]} saved rows across this sport.</p>'
         if part['asof']:
@@ -144,7 +148,7 @@ def panels(sport, part):
             yield '<aside>Mean saved squared error for the displayed history. Lower is better. Excludes missing scores.</aside>'
         else:
             rows = games if tab=='Games' else history
-            yield '<p>Tap a matchup for saved home values. A dash means unavailable.</p>'
+            yield '<p>Tap a matchup for saved values for the second team. A dash means unavailable.</p>'
             if not rows:
                 yield '<p>No saved matchups in this view.</p>'
             yield '<div class="grid">'

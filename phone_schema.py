@@ -78,7 +78,9 @@ def validate_games(data, now):
         part = data[sport]
         if part is None:
             continue
-        check(set(part) == {'rows','limited','total','asof'})
+        check(set(part) == {'rows','limited','total','asof','warning'})
+        check(part['warning'] is None or (part['limited'] and
+              part['warning']=={'NFL':'week2','MLB':'calendar'}.get(sport)))
         check(type(part['limited']) is bool)
         check(type(part['total']) is int and isinstance(part['rows'], list)
               and len(part['rows']) <= min(part['total'], 1200))

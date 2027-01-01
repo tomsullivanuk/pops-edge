@@ -64,7 +64,7 @@ class Games(unittest.TestCase):
         case.fixture.finish()
         case.save()
         before=source.inventory(case.root)
-        rows,_=nfl_reports(case.root,datetime(2027,1,1,tzinfo=timezone.utc))
+        rows,_,_,_=nfl_reports(case.root,datetime(2027,1,1,tzinfo=timezone.utc))
         self.assertEqual(sum(r['market_loss'] is not None for r in rows),1)
         self.assertEqual(source.inventory(case.root),before)
         validate_games(dict(sample(1800000000),NFL=section(rows)),1800000000)
@@ -119,3 +119,22 @@ class Games(unittest.TestCase):
         self.assertIsNotNone(result['rows'][0]['market'])
         self.assertNotIn('PRIVATE',json.dumps(result))
         validate_games(dict(sample(1800000000),NFL=result),1800000000)
+
+    def test_coverage_warnings(self):
+        from phone_games import mlb_coverage, nfl_coverage
+        from performance_reader import WEEK2_2026_FORECAST
+        from types import SimpleNamespace
+        report=SimpleNamespace(coverages=[SimpleNamespace(unknown_calendar_dates=['2026-10-11'])])
+        self.assertEqual(mlb_coverage(report,dict(scored_ids=[1],eligible_ids=[1])),(True,True))
+        r=dict(season=2026,week=2,paired_games=1,population=1,
+               selected_forecast=dict(semantic=WEEK2_2026_FORECAST))
+        self.assertEqual(nfl_coverage(r),(True,True))
+        self.assertEqual(nfl_coverage(dict(r,week=3,population=2)),(True,False))
+        t=1800000000
+        data=sample(t)
+        data['NFL'].update(limited=True,warning='week2')
+        data['MLB'].update(limited=True,warning='calendar')
+        page=render(project(fixture(t),t),t,data,expanded=True).decode()
+        self.assertIn('Calendar coverage is unverified',page)
+        self.assertIn('September 17 workbook',page)
+        self.assertIn('Second listed · BEL',page)

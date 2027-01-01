@@ -32,10 +32,17 @@ def game(kind, away, home, when=None, *, day=None, model=None, market=None,
                 model_loss=number(model_loss), market_loss=number(market_loss))
 
 
-def section(rows, asof=None, limited=False):
+def section(rows, asof=None, limited=False, warning=None):
     rows.sort(key=lambda g: (g['day'] or '', g['minute'] or 0), reverse=True)
-    return dict(rows=rows[:1200], total=len(rows), limited=limited or len(rows)>1200,
+    return dict(rows=rows[:1200], warning=warning, total=len(rows), limited=limited or len(rows)>1200,
                 asof=int(asof.timestamp()) if asof else None)
+
+
+def nfl_coverage(r):
+    from performance_reader import week2_2026_limitation
+    enrolled = r['starting_cohort']['eligible_population'] if r.get('starting_cohort') else r['population']
+    gap = week2_2026_limitation(r)
+    return bool(gap or r['paired_games'] < enrolled or r.get('selection_issue') or r.get('diagnostics')), gap
 
 
 def nfl_reports(root, now):
@@ -44,10 +51,14 @@ def nfl_reports(root, now):
     catalog = reader.catalog()
     season = max(r['season'] for r in catalog)
     rows, seen, boundaries = [], set(), []
+    limited = week_two = False
     for week in sorted({r['week'] for r in catalog if r['season']==season}):
         r = reader.selected(season, week)
         boundaries.append(moment(r['boundary']))
         check(boundaries[-1] <= now)
+        partial, gap = nfl_coverage(r)
+        limited |= partial
+        week_two |= gap
         dates = reader.game_dates(r)
         check(sum(g['state']=='scored' for g in r['games']) == r['paired_games'])
         for g in r['games']:
@@ -60,15 +71,16 @@ def nfl_reports(root, now):
                 model=(g['elway'] or {}).get('central'), market=(g['kalshi'] or {}).get('value'),
                 final=[o['away_score'],o['home_score']] if o.get('state')=='final' else None,
                 model_loss=scores.get('elway_error'),market_loss=scores.get('kalshi_error')))
-    return rows, max(boundaries)
+    return rows, max(boundaries), limited, week_two
 
 
 def nfl(root, boards, now):
     from nfl_predictions import folders
     from nfl_comparison_board import replay
     rows, times, limited = [], [], False
+    week_two = False
     try:
-        rows, cutoff = nfl_reports(root/'performance',now)
+        rows, cutoff, limited, week_two = nfl_reports(root/'performance',now)
         times.append(cutoff)
     except Exception:
         limited = True
@@ -92,7 +104,12 @@ def nfl(root, boards, now):
     except Exception:
         limited = True
         rows = [g for g in rows if g['kind']=='Report']
-    return section(rows,max(times,default=None),limited)
+    return section(rows,max(times,default=None),limited, "week2" if week_two else None)
+
+
+def mlb_coverage(report, projection):
+    gap = bool(report.coverages[0].unknown_calendar_dates)
+    return gap or len(projection['scored_ids']) < len(projection['eligible_ids']), gap
 
 
 def baseball(root, now):
@@ -102,6 +119,7 @@ def baseball(root, now):
         check(key.startswith('mlb-team:'))
         return MLB[int(key.split(':')[1])]
     rows, times, limited = [], [], False
+    calendar_gap = False
     for phase, path in [('Regular',root), ('Postseason',root/'postseason')]:
         if not path.is_dir():
             continue
@@ -119,12 +137,15 @@ def baseball(root, now):
                      market=r['probability'],market_loss=r['score'],
                      final=[r['away_score'],r['home_score']] if r['score'] is not None else None)
                      for r in matches]
+            partial, gap = mlb_coverage(report,projections['scopes'][0])
+            limited |= partial
+            calendar_gap |= gap
             rows.extend(batch)
             times.append(report.context.report_generated_at)
             limited |= bool((state.get('last_attempt') or {}).get('status') in ('failed','running'))
         except Exception:
             limited = True
-    return section(rows,max(times,default=None),limited or not times)
+    return section(rows,max(times,default=None),limited or not times, "calendar" if calendar_gap else None)
 
 
 def college(root, now):
