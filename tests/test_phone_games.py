@@ -111,7 +111,7 @@ class Games(unittest.TestCase):
         saved=source.b.derive(*source.inputs(),source.AT)
         saved['activity']={'note':'PRIVATE'}
         with patch('nfl_predictions.folders',return_value=['fixture']), patch(
-                'nfl_comparison_board.replay',return_value=saved), patch(
+                'phone_games.sport_board',return_value=saved), patch(
                 'phone_games.nfl_reports',side_effect=ValueError):
             result=nfl(Path('.'),Path('.'),datetime.fromisoformat(source.AT))
         self.assertTrue(result['limited'])
@@ -138,3 +138,53 @@ class Games(unittest.TestCase):
         self.assertIn('Calendar coverage is unverified',page)
         self.assertIn('September 17 workbook',page)
         self.assertIn('Second listed · BEL',page)
+
+    def test_cache_invalidates_same_size_corruption(self):
+        from tests import test_performance_reader as source
+        from phone_games import ReportCache
+        case=source.NFLReaderTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.fixture.refresh()
+        case.fixture.finish()
+        r=case.save()
+        now=datetime(2027,1,1,tzinfo=timezone.utc)
+        cache=ReportCache()
+        rows=cache.read(case.root,now)
+        with patch('phone_games._reports',side_effect=AssertionError('unexpected replay')):
+            self.assertEqual(rows,cache.read(case.root,now))
+        path=case.root/'reports'/(r['report_id']+'.json')
+        original=path.read_bytes()
+        path.write_bytes(b'!'+original[1:])
+        with self.assertRaises(ValueError):
+            cache.read(case.root,now)
+        self.assertIsNone(cache.saved)
+        path.write_bytes(original)
+        self.assertEqual(rows,cache.read(case.root,now))
+
+    def test_slow_build_keeps_prior_timestamp(self):
+        from phone_games import refresh, ReportCache
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as temp:
+            d=Path(temp).resolve()
+            t=datetime(2026,9,1,12,tzinfo=timezone.utc)
+            publish(sample(int(t.timestamp())),d)
+            before=(d/'games.json').read_bytes()
+            with patch('phone_games.build',return_value=sample(int(t.timestamp())+1)):
+                with self.assertRaises(ValueError):
+                    refresh([],d,ReportCache(),clock=iter([t,t+timedelta(minutes=5)]).__next__)
+            self.assertEqual((d/'games.json').read_bytes(),before)
+
+    def test_private_worker_no_overlap(self):
+        import fcntl
+        from phone_games import worker
+        with tempfile.TemporaryDirectory() as temp:
+            roots=[Path(temp).resolve()/str(i) for i in range(6)]
+            for root in roots:
+                root.mkdir(mode=0o700)
+            with patch.object(tempfile,'tempdir',temp), (roots[-1]/'worker.lock').open('a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    worker(roots[:4],*roots[4:])
+                with self.assertRaises(ValueError):
+                    worker(roots[:4],roots[0],roots[-1])

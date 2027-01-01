@@ -29,7 +29,14 @@ def authorize(token, policy, keys, now):
                         options={'require': ['exp', 'iat', 'iss', 'aud', 'sub', 'email', 'type']})
     check(claims['type'] == 'app' and claims['email'] == policy['email'] and claims['sub'])
     check(claims['aud'] in (policy['audience'], [policy['audience']]))
-    check(0 < claims['exp'] - claims['iat'] <= 3600 and claims['iat'] <= now < claims['exp'])
+    # Only the dedicated phone policy may opt into the longer reviewed session.
+    # Never refresh, exchange, or extend an assertion at the origin.
+    limit = policy.get('phone_session_seconds', 3600)
+    check(type(limit) is int and limit in (3600, 43200))
+    check(all(type(claims[k]) is int for k in ('exp', 'iat', 'nbf') if k in claims))
+    check(0 < claims['exp'] - claims['iat'] <= limit and claims['iat'] <= now < claims['exp'])
+    if 'nbf' in claims:
+        check(claims['nbf'] <= now)
 
 
 STYLE = """
@@ -180,7 +187,8 @@ def navigation(data, now):
         if age >= 3600:
             data = None
         else:
-            yield '<aside>Saved games compiled '+clock(data['built'])+' · Central time</aside>'
+            yield '<aside>Saved data checked '+clock(data['built'])+' · Central time</aside>'
+            yield '<aside>Prices and forecasts are saved observations. Checking for updates does not refresh them.</aside>'
             if age >= 300:
                 yield '<p>Stale games snapshot</p>'
     if data is None:

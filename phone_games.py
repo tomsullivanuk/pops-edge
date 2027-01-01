@@ -45,9 +45,39 @@ def nfl_coverage(r):
     return bool(gap or r['paired_games'] < enrolled or r.get('selection_issue') or r.get('diagnostics')), gap
 
 
-def nfl_reports(root, now):
-    from performance_reader import NFLReader
-    reader = NFLReader(root)
+class ReportCache:
+    """One process-local projection, reusable only for an identical verified store."""
+    def __init__(self):
+        self.saved = None
+
+    def read(self, root, now):
+        from performance_reader import NFLReader
+        from copy import deepcopy
+        reader = NFLReader(root)
+        if self.saved:
+            key, result = self.saved
+            if key == (root, reader.cache.scan()[0]) and result[1] <= now:
+                return deepcopy(result)
+            self.saved = None
+        try:
+            reader._engine = reader.cache.prepare()
+            check(reader._engine is not None)
+            result = _reports(reader, now)
+            reader.cache.verify()
+            self.saved = ((root, reader.cache.identity), deepcopy(result))
+            return result
+        finally:
+            reader._engine = None
+            reader.cache.clear()
+
+
+def nfl_reports(root, now, cache=None):
+    if cache is not None:
+        return cache.read(root, now)
+    return ReportCache().read(root, now)
+
+
+def _reports(reader, now):
     catalog = reader.catalog()
     season = max(r['season'] for r in catalog)
     rows, seen, boundaries = [], set(), []
@@ -74,22 +104,46 @@ def nfl_reports(root, now):
     return rows, max(boundaries), limited, week_two
 
 
-def nfl(root, boards, now):
+def sport_board(folder):
+    """Verify the selected comparison's sporting inputs, ignoring activity overlays."""
+    from nfl_comparison_board import VERSION, derive, read_inputs
+    import hashlib
+    check(folder.resolve() == folder)
+    manifest = json.loads((folder/'complete.json').read_bytes())
+    check(manifest['schema']==VERSION)
+    raw = (folder/'comparison.json').read_bytes()
+    check(hashlib.sha256(raw).hexdigest()==manifest['files']['comparison.json'])
+    saved = json.loads(raw)
+    saved.pop('activity',None)
+    inputs = folder/'inputs'
+    check(inputs.resolve()==inputs)
+    for path in inputs.rglob('*'):
+        check(not path.is_symlink())
+        if path.is_dir() or path in (inputs/'activity.csv',inputs/'activity-receipt.json'):
+            continue
+        key = path.relative_to(folder).as_posix()
+        check(hashlib.sha256(path.read_bytes()).hexdigest()==manifest['files'][key])
+    result = derive(*read_inputs(inputs),saved['generated_at'],matching_version=saved.get('matching_version'))
+    check(saved == result)
+    return result
+
+
+def nfl(root, boards, now, cache=None):
     from nfl_predictions import folders
-    from nfl_comparison_board import replay
     rows, times, limited = [], [], False
     week_two = False
     try:
-        rows, cutoff, limited, week_two = nfl_reports(root/'performance',now)
+        rows, cutoff, limited, week_two = nfl_reports(root/'performance',now,cache)
         times.append(cutoff)
     except Exception:
         limited = True
     try:
-        saved = [replay(p,check_html=False) for p in folders(root,boards)]
+        saved = [sport_board(p) for p in folders(root,boards)]
         latest = max(moment(s['generated_at']) for s in saved)
         check(latest <= now)
         times.append(latest)
         season = max(s['season'] for s in saved)
+        upcoming = []
         for s in saved:
             if s['season'] != season:
                 continue
@@ -98,12 +152,13 @@ def nfl(root, boards, now):
                     continue
                 home, = [o for o in g['outcomes'] if o['team']==g['home']]
                 best = home['best']
-                rows.append(game('Board',g['away'],g['home'],g['kickoff'],
+                upcoming.append(game('Board',g['away'],g['home'],g['kickoff'],
                     model=(home['payout'] or {}).get('central') if not g['issues'] else None,
                     market=best['cost']['price'] if best and best['usable'] else None))
     except Exception:
         limited = True
-        rows = [g for g in rows if g['kind']=='Report']
+    else:
+        rows.extend(upcoming)
     return section(rows,max(times,default=None),limited, "week2" if week_two else None)
 
 
@@ -196,12 +251,12 @@ def college(root, now):
     return section(rows,limited=limited or any('UNK' in (g['home'],g['away']) for g in rows))
 
 
-def build(nfl_data, comparisons, mlb, ncaa, now):
+def build(nfl_data, comparisons, mlb, ncaa, now, cache=None):
     data = dict(version='games-1',built=int(now.timestamp()),NFL=None,MLB=None,NCAA=None)
     for sport, fn, args in [('NFL',nfl,(nfl_data,comparisons)),('MLB',baseball,(mlb,)),('NCAA',college,(ncaa,))]:
         try:
             check(all(p.resolve()==p and p.is_dir() for p in args))
-            data[sport] = fn(*args,now)
+            data[sport] = fn(*args,now,cache) if sport=="NFL" else fn(*args,now)
             validate_games(data,now.timestamp())
         except Exception:
             data[sport] = None
@@ -213,18 +268,57 @@ def publish(data, directory):
     raw = json.dumps(validate_games(data,datetime.now(timezone.utc).timestamp()),
                      allow_nan=False,separators=(',',':')).encode()
     check(len(raw)<=MAX_BYTES)
-    with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
-        f.write(raw)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(f.name,directory/'games.json')
+    f = tempfile.NamedTemporaryFile(dir=directory,delete=False)
+    try:
+        with f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name,directory/'games.json')
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+
+
+def refresh(paths, directory, cache, *, clock=lambda: datetime.now(timezone.utc)):
+    """Stamp at scan start. A slow build must never look newer than its inputs."""
+    start = clock()
+    data = build(*paths,start,cache)
+    end = clock()
+    check(0 <= (end-start).total_seconds() < 300)
+    check(start.astimezone(CT).date()==end.astimezone(CT).date())
+    publish(data,directory)
+
+
+def worker(paths, directory, scratch, *, repeat=False):
+    import fcntl
+    import time
+    import shutil
+    roots = (*paths, directory, scratch)
+    check(all(p.resolve()==p and p.is_dir() for p in roots))
+    check(len(set(roots))==len(roots) and all(not a.is_relative_to(b) for a in roots for b in roots if a!=b))
+    for private in (directory,scratch):
+        check(private.stat().st_uid==os.getuid() and not private.stat().st_mode & 0o077)
+    tempfile.tempdir = str(scratch)
+    cache = ReportCache()
+    with (scratch/'worker.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The dedicated scratch tree holds no source or state. Recover only
+        # abandoned replay directories after acquiring the exclusive lease.
+        for orphan in scratch.glob('pops-nfl-reader-*'):
+            check(orphan.is_dir() and not orphan.is_symlink() and orphan.stat().st_uid==os.getuid())
+            shutil.rmtree(orphan)
+        while True:
+            check(shutil.disk_usage(scratch).free >= 4*1024**3)
+            refresh(paths,directory,cache)
+            if not repeat:
+                return
+            time.sleep(120)
 
 
 if __name__ == '__main__':
     import sys
     os.umask(0o077)
-    nfl_data, comparisons, mlb, ncaa, drop = map(Path,sys.argv[1:])
-    paths = (nfl_data, comparisons, mlb, ncaa, drop)
-    check(all(a.resolve()==a and a.is_dir() for a in paths))
-    check(len(set(paths))==len(paths) and all(not a.is_relative_to(b) for a in paths for b in paths if a!=b))
-    publish(build(nfl_data,comparisons,mlb,ncaa,datetime.now(timezone.utc)),drop)
+    args = sys.argv[1:]
+    repeat = args[:1]==['--repeat']
+    nfl_data, comparisons, mlb, ncaa, drop, scratch = map(Path,args[int(repeat):])
+    worker((nfl_data,comparisons,mlb,ncaa),drop,scratch,repeat=repeat)
