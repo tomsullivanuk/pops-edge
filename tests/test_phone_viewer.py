@@ -138,3 +138,19 @@ class Origin(unittest.TestCase):
         self.assertEqual(self.request(self.sign())[0], 503)
         self.save('keys', dict(updated=0, keys=[self.public], issuer=self.policy['issuer']))
         self.assertEqual(self.request(self.sign()), (403,b''))
+
+    def test_protected_sports(self):
+        from tests.test_phone_games import sample
+        data=sample(int(time.time()))
+        self.save('games',data)
+        self.assertEqual(self.request(self.sign(email='other@example.org')), (403,b''))
+        self.assertEqual(self.request(), (403,b''))
+        self.assertEqual(self.request(self.sign(),'/games.json'), (403,b''))
+        self.assertEqual(self.request(self.sign(),'/#NFL'), (403,b''))
+        self.assertIn(b'UIC vs BEL',self.request(self.sign())[1])
+        data['NCAA']['rows'][0]['token']='SECRET'
+        self.save('games',data)
+        body=self.request(self.sign())[1]
+        self.assertNotIn(b'SECRET',body)
+        self.assertNotIn(b'UIC',body)
+        self.assertIn(b'Games snapshot unavailable',body)
