@@ -255,8 +255,12 @@ class Transitions(unittest.TestCase):
                     values.update(range=self.last[0],ids=self.last[2],enabled=False)
             return values
 
-    def run_capture(self, signatures=None):
-        with patch.object(c,'state',side_effect=[self.first,self.first,self.last,self.last,self.last]), patch.object(
+    def run_capture(self, signatures=None, replay_view=None):
+        views = [self.first, self.first]
+        if self.returned.get('missed'):
+            views.append(replay_view or self.first)
+        views.extend([self.last] * 3)
+        with patch.object(c,'state',side_effect=views), patch.object(
                 c,'choose',return_value=self.frame), patch.object(c,'verify'):
             return c.capture(self.page,'2026-12-29',self.folder,self.log,self.frame,signatures)
 
@@ -385,6 +389,7 @@ class Transitions(unittest.TestCase):
         self.assertEqual(len(self.log['pages']),1)
 
     def test_prior_dates_page_cannot_be_reused(self):
+        self.date.input_value.return_value='2026-12-29'
         signatures={}
         self.assertEqual(self.run_capture(signatures),26)
         self.assertEqual(len(signatures),2)
@@ -396,6 +401,55 @@ class Transitions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unchanged_table'):
             self.run_capture(signatures)
         self.assertFalse(self.log['pages'])
+
+    def test_unsaved_default_can_return_on_second_page(self):
+        self.other.evaluate_all.return_value=['B','25']
+        with self.assertRaisesRegex(ValueError, 'unchanged_table'):
+            self.run_capture({})
+        self.page.context.new_cdp_session.return_value.send.assert_called_once()
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_partly_repainted_page_from_preceding_date(self):
+        prior = {frozenset({('25','B'),('26','C')}):'2026-12-27'}
+        self.last=('26–27',[['score']]*2,[['25','B'],['fresh','pair']],True)
+        with self.assertRaisesRegex(ValueError,'unchanged_table'):
+            self.run_capture(prior)
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_same_ids_with_changed_forecasts_veto_recovery(self):
+        self.returned=dict(missed=True,clicks=0)
+        changed=(self.first[0],[['changed']]*25,*self.first[2:])
+        with self.assertRaisesRegex(ValueError,'changed_during_save'):
+            self.run_capture(replay_view=changed)
+        self.assertEqual(self.recoveries,0)
+        self.assertEqual(len(self.log['pages']),1)
+
+    def test_frame_inspection_timeout_is_not_a_click_timeout(self):
+        def inspect(page):
+            if self.other.get_by_role.return_value.click.called:
+                raise TimeoutError
+            return self.frame
+        log = dict(day='2026-12-29')
+        with patch.object(c,'choose',side_effect=inspect), self.assertRaises(TimeoutError):
+            c._advance(self.page,self.frame,log,2,26,self.first)
+        c.finish_trace(log,'failed','TimeoutError')
+        self.assertEqual(log['diagnostic']['stage'],'active_frame')
+        self.assertFalse(retry.timeout(log['diagnostic']))
+
+    def test_click_timeout_survives_failed_inspection(self):
+        self.other.get_by_role.return_value.click.side_effect=TimeoutError
+        log = dict(day='2026-12-29')
+        with patch.object(c,'choose',side_effect=[self.frame,ValueError]), self.assertRaises(TimeoutError):
+            c._advance(self.page,self.frame,log,2,26,self.first)
+        c.finish_trace(log,'failed','TimeoutError')
+        self.assertEqual(log['diagnostic']['stage'],'next_page')
+        self.assertTrue(retry.timeout(log['diagnostic']))
+
+    def test_failure_does_not_log_arbitrary_control_text(self):
+        self.frame.evaluate.return_value=dict(date='private text',range='private text',rows=25)
+        with patch.object(c,'choose',return_value=self.frame):
+            window.failure_state(self.page,self.log)
+        self.assertEqual(self.log['at_failure'],dict(date=None,range=None,rows=25))
 
     def test_future_failure_reports_active_frame_and_preserves_trace(self):
         today=dt.datetime.now(c.CT).date()

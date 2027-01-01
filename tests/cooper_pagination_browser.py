@@ -39,9 +39,42 @@ def fixture(page, mode):
     return frame
 
 
+def stale_second_page(page):
+    # Advance-only retries may start with an unsaved default date. Present a
+    # fresh first page, then repaint the old rows under the expected range.
+    page.set_content('<iframe width="800" height="420"></iframe>')
+    frame = page.frames[1]
+    day = '2026-12-23'
+    source = markup(1).replace('</select>', f'<option value="{day}">Target</option></select>', 1)
+    frame.set_content('Upcoming games<button aria-pressed="true">Table</button>' + source)
+    frame.evaluate("""fresh => {
+        const table = document.querySelector('table');
+        const old = table.innerHTML;
+        document.querySelector('select').onchange = () => {
+            table.innerHTML = new DOMParser().parseFromString(fresh, 'text/html')
+                .querySelector('table').innerHTML;
+        };
+        document.querySelector('.ct-pager button').onclick = e => {
+            table.innerHTML = old;
+            document.querySelector('.ct-page-range').textContent = '26–50';
+            e.target.disabled = true;
+        };
+    }""", markup(26))
+    log = dict(pages=[], observed_date='2026-12-22')
+    with TemporaryDirectory() as tmp:
+        try:
+            capture.capture(page, day, Path(tmp), log, frame, {})
+        except ValueError as exc:
+            assert str(exc) == 'unchanged_table'
+            assert len(log['pages']) == 1 and len(list(Path(tmp).glob('*.mhtml'))) == 1
+        else:
+            raise AssertionError('accepted an unsaved default page under another date')
+
+
 def exercise(page):
     """Use one blank, network-denied page. The ignored click takes 30 seconds."""
     assert page.url == 'about:blank'
+    stale_second_page(page)
     day = '2026-12-22'
     for mode in ('normal', 'replace', 'delay', 'ignore'):
         frame = fixture(page, mode)

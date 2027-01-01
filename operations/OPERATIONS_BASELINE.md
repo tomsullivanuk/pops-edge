@@ -37,9 +37,14 @@ only when the same pointer pressed the original Next and released on its
 replacement, the original detached, no click was observed, and the same
 document still has the unchanged saved view. A delivered click gets no replay.
 Require one observed Next click, an exact contiguous range and fresh identities
-before saving. A whole page of identical matchups across dates is ambiguous
-even after a repaint or reorder. Preserve partial failures and normal retry
-eligibility. The in-page action never starts another capture.
+before saving. Recheck saved forecast cells before reactivation. On a date
+switch, reject any target page that still contains a matchup observed on the
+immediately preceding date, including rows visible before an advance-only
+retry. A whole page of identical matchups across dates remains ambiguous
+even after a repaint or reorder. A genuine rematch can therefore need review.
+Frame inspection timeouts do not qualify as click or range timeouts. Preserve
+partial failures and normal retry eligibility. The in-page action never starts
+another capture.
 
 For the optional DOM regression, inject a fresh blank Playwright Chromium page
 with a disposable profile and network denied into

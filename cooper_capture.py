@@ -236,8 +236,18 @@ def _wait_table(frame, log, i, expect, old, deadline):
         }""", arg=old, timeout=_remaining(deadline))
 
 
+def filter_diagnostic(view):
+    """Keep arbitrary provider text out of the date and pager diagnostics."""
+    for key, pattern in [('date', r'[0-9]{4}-[0-9]{2}-[0-9]{2}'), ('range', r'[0-9]{1,3}[–-][0-9]{1,3}')]:
+        value = view.get(key)
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            view[key] = None
+    return view
+
+
 def _advance(page, frame, log, i, expect, before):
-    mark(log, 'next_page', i - 1)
+    # Only actual click and table waits qualify for the external retry policy.
+    mark(log, 'active_frame', i)
     trace = dict(page=i, expected=expect)
     log['diagnostic'].setdefault('transitions', []).append(trace)
     start = time.monotonic()
@@ -254,10 +264,7 @@ def _advance(page, frame, log, i, expect, before):
         point.update(document='same', ms=round((time.monotonic() - start) * 1000))
         ids = view.pop('ids')
         point.update(rows=len(ids), ids_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest())
-        for k, pattern in [('date', r'\d{4}-\d\d-\d\d'), ('range', r'\d{1,3}[–-]\d{1,3}')]:
-            if not re.fullmatch(pattern, view[k] or ''):
-                view[k] = None
-        point.update(view)
+        point.update(filter_diagnostic(view))
         require(view['date'] == log['day'] and view['conference_clear'], 'wrong_date_filter_or_pager')
         return ids
 
@@ -266,16 +273,22 @@ def _advance(page, frame, log, i, expect, before):
         ids = sample('before')
         require(trace['before']['enabled'] and trace['before']['range'] == before[0]
                 and ids == before[2], 'wrong_date_filter_or_pager')
+        mark(log, 'next_page', i - 1)
         frame.locator('.ct-pager').get_by_role('button', name='Next', exact=True).click(
             timeout=_remaining(deadline))
+        mark(log, 'active_frame', i)
         current = sample('returned')
         after = trace['returned']
         if after['missed'] and after['enabled'] and after['range'] == before[0] and current == ids:
+            # The probe starts after page_write. Check for changed forecast
+            # cells in that gap as well as the in-document check during replay.
+            require(state(frame, log['day']) == before, 'changed_during_save')
             _remaining(deadline)
             trace['activated'] = probe.evaluate('p => p.recover()')
             sample('checked')
         _wait_table(frame, log, i, expect, [t for pair in ids for t in pair], deadline)
         page.wait_for_timeout(450)
+        mark(log, 'active_frame', i)
         settled_ids = sample('settled')
         settled = trace['settled']
         require(settled['clicks'] == 1 and settled['enabled'] is not None, 'wrong_date_filter_or_pager')
@@ -303,10 +316,20 @@ def capture(page, day, folder, log, frame=None, page_signatures=None):
     date = frame.locator('select[aria-label="Date"]')
     require(date.locator(f'option[value="{day}"]').count()==1, "day_unavailable")
     future='observed_date' in log
-    changing=date.input_value()!=day
+    prior_day=date.input_value()
+    changing=prior_day!=day
     # Compare live team identities, independent of formatting or score changes.
     teams=frame.locator('table.ct-t tbody tr [data-tid]')
     previous=teams.evaluate_all('xs=>xs.map(x=>x.dataset.tid)') if changing else []
+    # A retry may start on a date we never captured. Its rows can reappear
+    # on any target page, even after a genuinely fresh first page.
+    prior_pairs = {tuple(sorted(pair)) for pair in zip(previous[::2], previous[1::2])}
+    if changing and page_signatures is not None:
+        if prior_pairs:
+            page_signatures.setdefault(frozenset(prior_pairs), prior_day)
+        for signature, observed_day in page_signatures.items():
+            if observed_day == prior_day:
+                prior_pairs.update(signature)
     mark(log,'select_date')
     if changing:date.select_option(day)
     mark(log,'select_conference')
@@ -329,10 +352,8 @@ def capture(page, day, folder, log, frame=None, page_signatures=None):
         span, rows, ids, last = before
         if i > 1:
             require(settled == (span, ids, last), 'changed_during_save')
-        if i==1 and previous:
-            prior_pairs={frozenset(pair) for pair in zip(previous[::2],previous[1::2])}
-            require(not any(frozenset(pair) in prior_pairs for pair in ids),"unchanged_table")
         keys = {tuple(sorted(x)) for x in ids}
+        require(keys.isdisjoint(prior_pairs), "unchanged_table")
         require(len(keys)==len(rows) and not keys.intersection(seen), "overlap")
         if page_signatures is not None:
             # A paginated date finishes on its last page. A stale first page

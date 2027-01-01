@@ -17,9 +17,9 @@ def failure_state(page,m):
     try:
         frame=c.choose(page)
         if frame is None:return
-        m['at_failure']=frame.evaluate('''()=>({date:document.querySelector('select[aria-label="Date"]')?.value,
+        m['at_failure']=c.filter_diagnostic(frame.evaluate('''()=>({date:document.querySelector('select[aria-label="Date"]')?.value,
               rows:document.querySelectorAll('table.ct-t tbody tr').length,
-              range:document.querySelector('.ct-page-range')?.innerText?.slice(0,24)})''')
+              range:document.querySelector('.ct-page-range')?.innerText?.slice(0,24)})'''))
     except Exception:pass
 
 def collect(page,today,folder,log,only=None):
