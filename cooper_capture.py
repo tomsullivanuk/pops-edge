@@ -376,14 +376,15 @@ def capture(page, day, folder, log, frame=None, page_signatures=None):
         mark(log,'snapshot_validation',i)
         verify(data,(span,rows))
         confirmed_short=False
-        if single and len(rows)<25 and frame.locator("div.ct-more:empty").count()==1 and not frame.locator(".ct-pager, .ct-page-range").count():
+        if single and frame.locator("div.ct-more:empty").count()==1 and not frame.locator(".ct-pager, .ct-page-range").count():
             from cooper_archive import read_page
             mark(log,'short_archive',i)
             archived,shadow=read_page(data,'.mhtml',advance=future,isolate=future)
             confirmed_short=(archived['short'] and shadow is None
                 and (future or (len(archived['filters'])==2 and set(archived['filters'])=={('Date',default),('Conference','')}))
                 and [[t[1] for t in g['teams']] for g in archived['games']]==ids
-                and frame.locator('div.ct-more:empty').count()==1)
+                and frame.locator('div.ct-more:empty').count()==1
+                and not frame.locator('.ct-pager, .ct-page-range').count())
             if confirmed_short:
                 span=f"1–{len(rows)}"
                 last=True

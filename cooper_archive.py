@@ -201,12 +201,13 @@ def read_page(blob,ext,*,advance=False,isolate=False):
             games.append(dict(position=pos,teams=teams,neutral=neutral,cells=row,
                               precision='bounds' if any(p[0] in '<>' for p in probs)
                               else 'rounded_sum' if sum(vals)!=100 else 'displayed'))
-        # Known COOPER short layout. Missing controls alone are insufficient.
-        short=bool(not bounds and not h.controls and 0<len(games)<25
+        # A single table can fill the entire 25-row page. Only the complete
+        # terminal layout proves it ended here. The row cap is checked above.
+        short=bool(not bounds and not h.controls
                    and h.body_rows==len(games)
                    and h.structure==[('table',('ct-t',)),('tbody',()),('/tbody',()),
                                      ('/table',()),('div',('ct-more',))]
-                   and re.search(rb'</tbody>\s*</table>\s*</div>\s*<div class="ct-more">\s*</div>\s*</div>\s*<footer class="sb-chart-credit"',b))
+                   and re.search(rb'</tbody>\s*</table>\s*</div>\s*<div class="ct-more">\s*</div>\s*</div>\s*<footer class="sb-chart-credit">.*?</footer>',b,re.S))
         data=dict(short=short,start=lo,end=hi,terminal=True if short else (h.next[0] if h.next else None),filters=h.selected,games=games)
         require(lo not in pages or pages[lo]==data,'conflicting_frames')
         pages[lo]=data

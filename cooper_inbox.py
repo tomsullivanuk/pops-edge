@@ -87,6 +87,9 @@ def scan(folder,store):
             for v in m['pages']:
                 page=indices[v['file']]
                 require(v['selected_date']==day and v['rows']==len(page['games']),'manifest_rows')
+                if page['short'] and len(page['games'])==25:
+                    # Legacy unconfirmed manifests never proved a full first page.
+                    require(not legacy and m.get('pagination')=='single_short_table','manifest_page')
                 if legacy:
                     require(v['positions']=='' and v['terminal'] is None,'legacy_marker')
                     continue
@@ -95,7 +98,8 @@ def scan(folder,store):
                         str(page['start'])+'-'+str(page['end']),'manifest_page')
         except Exception:
             issues.append('manifest_unverified')
-    elif re.fullmatch(day+'-[0-9a-f]{10}',folder.name):
+    elif (re.fullmatch(day+'-[0-9a-f]{10}',folder.name)
+          or any(p['short'] and len(p['games'])==25 for p in pages.values())):
         issues.append('waiting_for_manifest')
     if any(p['short'] for p in pages.values()) and len(pages)!=1:
         issues.append('mixed_short_and_paged')

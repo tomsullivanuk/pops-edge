@@ -79,10 +79,11 @@ class Offline(unittest.TestCase):
             (folder/'manifest.json').write_text('{}')
             assert 'manifest_unverified' in run()['issues']
 
-    def test_injected_page_to_import(self):
+    def _single_to_import(self,n,*,empty_markers=1,pager=False,truncated=False):
         day=dt.datetime.now(c.CT).date().isoformat()
-        source=fake(4).decode().replace('2026-12-22',day)
-        message='Content-Type: text/html; charset=utf-8\r\n\r\n'+source
+        source=fake(n).decode().replace('2026-12-22',day)
+        archived=source.split('<footer')[0] if truncated else source
+        message='Content-Type: text/html; charset=utf-8\r\n\r\n'+archived
         frame=Mock()
         control=Mock()
         control.count.return_value=1
@@ -90,10 +91,13 @@ class Offline(unittest.TestCase):
         control.evaluate.return_value=day
         control.evaluate_all.return_value=[day]
         control.locator.return_value=control
-        absent=Mock()
-        absent.count.return_value=0
-        frame.locator.side_effect=lambda selector: absent if 'pager' in selector else control
-        frame.evaluate.return_value=[day,'',None,source,[[f'A{i}',f'B{i}'] for i in range(1,5)]]
+        marker=Mock()
+        marker.count.return_value=empty_markers
+        controls=Mock()
+        controls.count.return_value=int(pager)
+        frame.locator.side_effect=lambda selector: (controls if 'pager' in selector else
+                                                    marker if 'ct-more' in selector else control)
+        frame.evaluate.return_value=[day,'',None,source,[[f'A{i}',f'B{i}'] for i in range(1,n+1)]]
         page=Mock(url=c.URL)
         page.context.new_cdp_session.return_value.send.return_value={'data':message}
         with TemporaryDirectory() as tmp, patch.object(c,'choose',return_value=frame):
@@ -102,24 +106,79 @@ class Offline(unittest.TestCase):
             root.mkdir()
             inbox_dir.mkdir()
             result=c.daily(page,root,inbox_dir,day)
-            self.assertEqual(result['pagination'],'single_short_table')
-            self.assertEqual(result['games'],4)
+            self.assertEqual(result['games'],n)
             session=inbox_dir/result['session']
             report=inbox.scan(session,root/'imports')
-            self.assertEqual(report['status'],'ranges_complete',report['issues'])
-            self.assertEqual(report['unique_games'],4)
+            self.assertEqual(report['unique_games'],n)
             self.assertEqual(json.loads((session/'manifest.json').read_bytes()),json.loads(json.dumps(result)))
             page.goto.assert_not_called()
+            return result,report
+
+    def test_injected_page_to_import(self):
+        for n in (4,24,25):
+            with self.subTest(rows=n):
+                result,report=self._single_to_import(n)
+                self.assertEqual(result['status'],'saved_locally')
+                self.assertEqual(result['pagination'],'single_short_table')
+                page,=result['pages']
+                self.assertEqual(page['positions'],f'1–{n}')
+                self.assertIs(page['terminal'],True)
+                self.assertEqual(report['status'],'ranges_complete',report['issues'])
+
+    def test_full_page_requires_live_confirmation_even_with_complete_archive(self):
+        for markers,pager in ((0,False),(2,False),(1,True)):
+            with self.subTest(markers=markers,pager=pager):
+                result,report=self._single_to_import(25,empty_markers=markers,pager=pager)
+                self.assertEqual(result['status'],'review_unconfirmed')
+                self.assertEqual(result['warning'],'terminal_unconfirmed')
+                self.assertIsNone(result['pages'][0]['terminal'])
+                self.assertEqual(report['status'],'review')
+                self.assertIn('manifest_unverified',report['issues'])
+        # Legacy manifests for strictly smaller short tables retain their existing treatment.
+        result,report=self._single_to_import(24,empty_markers=0)
+        self.assertEqual(result['status'],'review_unconfirmed')
+        self.assertEqual(report['status'],'ranges_complete',report['issues'])
 
     def test_short(self):
         for n in (1, 9, 10, 24, 25):
             b=fake(n)
-            self.assertEqual(parse(b)['short'], n < 25)
+            self.assertTrue(parse(b)['short'])
             for broken in (b.split(b'<footer')[0], b+b'<button>Next</button>', b.replace(b'ct-more', b'ct-pager')):
                 try:
                     self.assertFalse(parse(broken)['short'])
                 except ValueError as exc:
                     self.assertEqual(str(exc), 'bad_range')
+
+    def test_full_page_without_complete_terminal_layout(self):
+        result,report=self._single_to_import(25,truncated=True)
+        self.assertEqual(result['status'],'review_unconfirmed')
+        self.assertEqual(report['status'],'review')
+        b=fake(25)
+        for broken in (b.split(b'></footer>')[0], b.split(b'</footer>')[0],
+                       b.replace(b'</tbody>',b'<tr></tr></tbody>'),
+                       b.replace(b'ct-more">',b'ct-more">Loading'),
+                       b+b'<button>Previous</button>', b+b'<span class="ct-page-range"></span>'):
+            with self.subTest(tail=broken[-130:]):
+                page=parse(broken)
+                self.assertFalse(page['short'])
+                self.assertIsNone(page['terminal'])
+        with self.assertRaisesRegex(ValueError,'bad_table'):
+            parse(fake(26))
+
+    def test_full_first_page_needs_the_rest_of_the_slate(self):
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)/'2026-12-22'
+            store=Path(tmp)/'imports'
+            folder.mkdir()
+            (folder/'first.webarchive').write_bytes(plistlib.dumps(table(1,25)))
+            partial=scan(folder,store)
+            self.assertIs(partial['pages'][0]['terminal'],False)
+            self.assertEqual(partial['status'],'review')
+            self.assertIn('terminal_unconfirmed_or_inconsistent',partial['issues'])
+            (folder/'last.webarchive').write_bytes(plistlib.dumps(table(26,26,True)))
+            complete=scan(folder,store)
+            self.assertEqual(complete['status'],'ranges_complete',complete['issues'])
+            self.assertEqual(complete['unique_games'],26)
 
     def test_daily_failure(self):
         with TemporaryDirectory() as tmp:

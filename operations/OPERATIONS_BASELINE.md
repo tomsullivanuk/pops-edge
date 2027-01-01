@@ -147,3 +147,20 @@ Workbook duplicate checks also accept historical confirmed Excel attempts
 referencing a verification file. Use only the identifier from that reference
 and validate the local receipt, workbook bytes and review. Ambiguous or
 damaged records remain visible for inspection and cannot authorize dispatch.
+
+## COOPER single tables and supervised previews
+
+A complete single table may contain 1 through 25 games. Require the empty
+end marker and no pager in the live view, plus the matching single table,
+row count, empty marker and closed credit footer in the archive. A full
+first page alone proves nothing about later games. The legacy exception
+for unconfirmed short receipts remains limited to fewer than 25 games.
+
+An explicitly authorized supervised advance may be added once under
+`COOPER/attempts/<observed>/supervised/<target>/`. Use a fresh capture
+with its real timestamps and the normal future snapshot layout. The parent
+receipt has kind `supervised_advance`, no retry index, no daily pages and
+one requested future date. Publish the verified directory as a unit.
+The reader applies the usual archive, chronology, conflict and matchup
+checks. Preserve scheduled results, failed receipts and retry limits.
+This path does not authorize a capture or a retrospective repair.
