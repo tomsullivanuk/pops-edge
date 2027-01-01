@@ -138,3 +138,41 @@ class Origin(unittest.TestCase):
         self.assertEqual(self.request(self.sign())[0], 503)
         self.save('keys', dict(updated=0, keys=[self.public], issuer=self.policy['issuer']))
         self.assertEqual(self.request(self.sign()), (403,b''))
+
+    def test_protected_sports(self):
+        from tests.test_phone_games import sample
+        data=sample(int(time.time()))
+        self.save('games',data)
+        self.assertEqual(self.request(self.sign(email='other@example.org')), (403,b''))
+        self.assertEqual(self.request(), (403,b''))
+        self.assertEqual(self.request(self.sign(),'/games.json'), (403,b''))
+        self.assertEqual(self.request(self.sign(),'/#NFL'), (403,b''))
+        self.assertIn(b'UIC vs BEL',self.request(self.sign())[1])
+        data['NCAA']['rows'][0]['token']='SECRET'
+        self.save('games',data)
+        body=self.request(self.sign())[1]
+        self.assertNotIn(b'SECRET',body)
+        self.assertNotIn(b'UIC',body)
+        self.assertIn(b'Games snapshot unavailable',body)
+
+    def test_opt_in_phone_duration(self):
+        t = int(time.time())
+        token = self.sign(iat=t-1, exp=t+43199, nbf=t-1)
+        self.assertEqual(self.request(token)[0],403)
+        for limit in (43201,43200.0,'43200',True,None):
+            self.save('policy',dict(self.policy,phone_session_seconds=limit))
+            self.assertEqual(self.request(token)[0],403)
+        self.save('policy',dict(self.policy,phone_session_seconds=43200))
+        self.assertEqual(self.request(token)[0],200)
+        self.assertEqual(self.request(self.sign(iat=t-1,exp=t+1799))[0],200)
+        for fields in (dict(exp=t+43200),dict(iat=t-43200,exp=t),dict(nbf=t+90),
+                       dict(iat=t+90),dict(email='other@example.org'),dict(aud=['b'*64]),
+                       dict(iss='https://other.example'),dict(type='service'),
+                       dict(nbf='0'),dict(exp=t+1.5),dict(iat=t-1.5)):
+            claims=dict(iat=t-1,exp=t+43199)
+            claims.update(fields)
+            self.assertEqual(self.request(self.sign(**claims)),(403,b''))
+        self.assertEqual(self.request(token+'X'),(403,b''))
+        self.save('policy',self.policy)
+        self.assertEqual(self.request(token)[0],403)
+        self.assertEqual(self.request(self.sign())[0],200)
