@@ -172,6 +172,7 @@ def advance_time(at):
 def advance_observation(root,day,now):
     """Find one structurally verified observation including any withheld rows. Never mix games from different captures."""
     from cooper_archive import verified_snapshot, advance_reason
+    check(date.fromisoformat(day).isoformat()==day)
     attempts=root/'COOPER'/'attempts'
     check(not attempts.is_symlink() and not attempts.parent.is_symlink())
     today=now.astimezone(CT).date().isoformat()
@@ -183,19 +184,33 @@ def advance_observation(root,day,now):
         check(not base.is_symlink() and date.fromisoformat(observed).isoformat()==observed)
         valid=[]
         failed=[]
-        for index,folder in [(0,base),(1,base/'retry1'),(2,base/'retry2'),(1,base/'advance1'),(2,base/'advance2')]:
-            if not folder.exists():
-                continue
+        # A supervised observation has its own receipt. It never occupies a
+        # scheduled retry slot or changes the outcome of another target.
+        for index,folder in [(0,base),(1,base/'retry1'),(2,base/'retry2'),
+                             (1,base/'advance1'),(2,base/'advance2'),
+                             (None,base/'supervised'/day)]:
             at=None
             try:
+                if index is None:
+                    check(not folder.parent.is_symlink())
                 check(not folder.is_symlink())
+                if not folder.exists():
+                    continue
                 path=folder/'result.json'
                 if not path.exists():
                     failed.append((None,'Capture unfinished'))
                     continue
                 parent=read(path)
                 end=instant(parent['finished'])
-                check(parent['day']==observed and parent.get('retry',0)==index
+                if index is None:
+                    check(parent.get('kind')=='supervised_advance' and 'retry' not in parent
+                          and parent.get('targets')==[day] and parent.get('pages')==[]
+                          and parent.get('status')=='saved_locally'
+                          and isinstance(parent.get('available_dates'),list)
+                          and instant(parent['started']).astimezone(CT).date().isoformat()==observed)
+                else:
+                    check(parent.get('retry',0)==index and parent.get('kind')!='supervised_advance')
+                check(parent['day']==observed
                       and end.astimezone(CT).date().isoformat()==observed
                       and instant(parent['started'])<=end<=now)
                 at=end
@@ -207,7 +222,7 @@ def advance_observation(root,day,now):
                     failed.append((at,'Date menu unavailable'))
                     continue
                 menu=parent['available_dates']
-                if folder.name.startswith('advance'):
+                if index is None or folder.name.startswith('advance'):
                     targets=parent['targets']
                     check(set(targets)<=set(menu) and set(targets)==set(parent['future']) and all(t>observed for t in targets))
                     if day not in targets:continue
