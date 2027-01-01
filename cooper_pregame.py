@@ -93,6 +93,34 @@ def quote(event, data, at):
         pass
     return None
 
+def earlier_starts(root, at, events):
+    """A later schedule correction cannot reopen an observed in-progress game."""
+    day = at.astimezone(CT).date().isoformat()
+    starts = {}
+    archive = root / 'NCAA-pilot-202612/archive'
+    for folder in archive.glob('20*Z-*'):
+        if not re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{32}', folder.name):
+            continue
+        run = datetime.strptime(folder.name[:16], '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
+        if run > at or run.astimezone(CT).date().isoformat() != day:
+            continue
+        if not (folder / 'report.json').exists():
+            continue
+        report = read(folder / 'report.json')
+        end = instant(report['finished'])
+        if end > at:
+            continue
+        require(not folder.is_symlink() and report['version'] == 'ncaa-pilot-3'
+                and report['authority'] == 'none' and run <= end, 'prior_scan')
+        for e in report['games']:
+            if (e['schedule'] == 'schedule-' + day and e['id'] in events
+                    and e['state'] in ('in', 'post')):
+                seen = instant(e['observed'])
+                require(run <= seen <= end, 'early_start')
+                starts[e['id']] = min(starts.get(e['id'], seen), seen)
+    return starts
+
+
 def sync(folder):
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -158,11 +186,14 @@ def commit(directory, day, started, log, data, frozen, clock):
     append(directory / 'validated.json', dict(day=day, started=started.isoformat(),
            validated=validated.isoformat(), scan=folder.name, manifest=log, rows=rows,
            report_sha256=hashlib.sha256((folder / 'report.json').read_bytes()).hexdigest()))
-    # validated.json and raw evidence are durable before taking this timestamp.
+    digest = hashlib.sha256((directory / 'validated.json').read_bytes()).hexdigest()
+    starts = earlier_starts(directory.parents[2], validated, frozen)
+    append(directory / 'sealed.json', dict(digest=digest,
+           starts={k: v.isoformat() for k, v in starts.items()}))
+    # Post-sync witness for the complete, sealed evidence. Missing witness is ineligible.
     available = clock()
     require(available >= validated, 'clock')
-    digest = hashlib.sha256((directory / 'validated.json').read_bytes()).hexdigest()
-    append(directory / 'sealed.json', dict(digest=digest, available=available.isoformat()))
+    append(directory / 'witness.json', dict(available=available.isoformat()))
 
 def observe(directory, slot, frozen, root, clock, visit):
     directory.mkdir(mode=0o700)
@@ -172,9 +203,10 @@ def observe(directory, slot, frozen, root, clock, visit):
         require(slot <= at < slot + timedelta(minutes=1), 'missed')
         day = slot.date().isoformat()
         data = scan(root, at)
+        closed = earlier_starts(root, at, frozen)
         started = clock()
         require(at <= started < slot + timedelta(minutes=1), 'late')
-        require(any(upcoming(e, started) and frozen.get(e['id']) == signature(e)
+        require(any(e['id'] not in closed and upcoming(e, started) and frozen.get(e['id']) == signature(e)
                     for e in data[2]), 'no_eligible_games')
         append(directory / 'intent.json', dict(started=started.isoformat(), scan=data[0].name))
         log = dict(day=day, started=started.isoformat(), pages=[], authority='diagnostic only')
@@ -250,7 +282,8 @@ def tick(root, clock, visit):
                 if not failure.exists():
                     append(failure, dict(at=at.isoformat(), reason=type(exc).__name__))
                 return
-            events = [e for e in data[2] if upcoming(e, at)]
+            closed = earlier_starts(root, at, {e['id'] for e in data[2]})
+            events = [e for e in data[2] if e['id'] not in closed and upcoming(e, at)]
             slots = plan([instant(e['tip']) for e in events])
             try:
                 base = baseline(root, day, at, data)
@@ -306,7 +339,7 @@ def status(root, at):
         if slot > at:
             continue
         directory = store / slot.astimezone(CT).strftime('%H%M')
-        if not (directory / 'sealed.json').exists():
+        if not (directory / 'witness.json').exists():
             if (directory / 'failure.json').exists():
                 reason = read(directory / 'failure.json')['reason']
             elif not directory.exists() and at < slot + timedelta(minutes=1):
@@ -316,7 +349,8 @@ def status(root, at):
             result['failures'].append([stamp, reason])
             continue
         seal = read(directory / 'sealed.json')
-        available = instant(seal['available'])
+        witness = read(directory / 'witness.json')
+        available = instant(witness['available'])
         if available > at:
             continue
         path = directory / 'validated.json'
@@ -326,11 +360,14 @@ def status(root, at):
         require(receipt['day'] == day and slot <= start < slot + timedelta(minutes=1)
                 and start <= instant(receipt['validated']) <= available, 'invalid_clock')
         counts = dict(slot=stamp, observations=0, changed=0, probability_changed=0, unchanged=0, first=0, paired=0)
+        missing = {k for k, e in saved['events'].items() if start + MARGIN <= instant(e[4])}
         for key, row in receipt['rows'].items():
             event = saved['events'][key]
             require(row['event'] == event and event[0] == key, 'event_changed')
-            if available >= instant(event[4]):
+            cutoff = min(instant(event[4]), instant(seal['starts'].get(key, event[4])))
+            if available >= cutoff:
                 continue
+            missing.discard(key)
             cells = row['source']['cells']
             prior = latest.get(key)
             category = ('first' if not prior else 'unchanged'
@@ -341,13 +378,16 @@ def status(root, at):
             counts['observations'] += 1
             counts['paired'] += int(row['quote'] is not None)
             latest[key] = dict(cells=cells, quote=row['quote'], observed=row['source']['received'],
-                               available=seal['available'], origin=stamp,
+                               available=witness['available'], origin=stamp,
                                changed_at=(prior['changed_at'] if category == 'unchanged'
                                            else row['source']['received'] if category == 'changed' else None))
         result['attempts'].append(counts)
         for field in counts.keys() - {'slot'}:
             result[field] += counts[field]
-        if not counts['observations']:
+        counts['omitted'] = sorted(missing)
+        if missing:
+            result['failures'].append([stamp, 'missing eligible rows', sorted(missing)])
+        elif not counts['observations']:
             result['failures'].append([stamp, 'no eligible observations'])
     result['events_refreshed'] = sum(r['origin'] != 'baseline' for r in latest.values())
     result['events_changed'] = sum(r['changed_at'] is not None for r in latest.values())

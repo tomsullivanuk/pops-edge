@@ -59,8 +59,8 @@ class Pilot(TestCase):
         self.digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.save()
 
-    def save(self):
-        run = self.pilot / 'archive' / (self.now.astimezone(p.UTC).strftime('%Y%m%dT%H0505Z-')+'a'*32)
+    def save(self, name=None):
+        run = self.pilot / 'archive' / (name or self.now.astimezone(p.UTC).strftime('%Y%m%dT%H0505Z-')+'a'*32)
         stamp = (self.now - timedelta(minutes=4)).isoformat()
         for e in self.events:
             e.update(observed=stamp, received=stamp)
@@ -245,3 +245,38 @@ class Pilot(TestCase):
         self.raw = self.raw.replace(b'83', b'84')
         result = self.tick()
         self.assertEqual((result['changed'], result['probability_changed']), (2,0))
+
+    def test_seal_crosses_tip(self):
+        save = p.append
+        def slow(path, data):
+            save(path, data)
+            if path.name == 'sealed.json':
+                self.now = dt(10,0)
+        with patch.object(p, 'append', slow):
+            state = self.tick()
+        self.assertEqual(state['attempts'][0]['omitted'], ['1'])
+        self.assertEqual(state['state'], 'review')
+        self.assertNotIn('1', state['latest'])
+
+    def test_closed_game_cannot_reopen(self):
+        self.tick()
+        self.now = dt(9,40)
+        self.events[1]['state'] = 'in'
+        self.save('20270101T153500Z-' + 'b'*32)
+        self.now = dt(10)
+        self.events[1]['state'] = 'pre'
+        self.save()
+        state = self.tick()
+        self.assertEqual(state['attempts'][-1]['omitted'], ['2'])
+        self.assertEqual(state['latest']['2']['origin'], dt(9).isoformat())
+        self.assertEqual(state['latest']['3']['origin'], dt(10).isoformat())
+
+    def test_partial_change_visible(self):
+        self.tick()
+        self.now = dt(10)
+        self.events[2]['tip'] = dt(14).isoformat()
+        self.save()
+        state = self.tick()
+        self.assertEqual(state['attempts'][-1]['omitted'], ['3'])
+        self.assertEqual(state['latest']['3']['origin'], dt(9).isoformat())
+        self.assertEqual(state['state'], 'review')
