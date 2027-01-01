@@ -514,13 +514,12 @@ class Transitions(unittest.TestCase):
         today=dt.datetime.now(c.CT).date()
         tomorrow=(today+dt.timedelta(days=1)).isoformat()
         self.log['day']=today.isoformat()
-        opening=Mock()
         self.frame.evaluate.return_value=dict(date=tomorrow,rows=25,range='1–25')
         def fail(page,day,target,m,frame,signatures):
             c.mark(m,'page_range',2)
             m['diagnostic']['transitions']=[dict(page=2)]
             raise TimeoutError
-        with patch.object(c,'open_table',return_value=opening), patch.object(
+        with patch.object(c,'open_table',return_value=self.frame), patch.object(
                 window,'dates',return_value=[tomorrow]), patch.object(
                 c,'choose',return_value=self.frame), patch.object(c,'capture',side_effect=fail):
             window.collect(self.page,today.isoformat(),self.folder,self.log,only={tomorrow})
@@ -528,4 +527,65 @@ class Transitions(unittest.TestCase):
         self.assertEqual(entry['at_failure']['date'],tomorrow)
         self.assertEqual(entry['diagnostic']['transitions'],[dict(page=2)])
         self.assertTrue(retry.timeout(entry['diagnostic']))
-        opening.evaluate.assert_not_called()
+        self.frame.evaluate.assert_called_once()
+
+
+class AdvanceReadiness(unittest.TestCase):
+    def setUp(self):
+        self.page, self.frame = Mock(), Mock()
+        self.result = self.frame.wait_for_function.return_value
+        self.result.json_value.return_value = [['B','A']]
+        self.today = dt.datetime.now(c.CT).date()
+        self.days = [(self.today+dt.timedelta(days=i)).isoformat() for i in range(3)]
+
+    def test_wait_once_before_date_change_and_keep_prior_identity(self):
+        with patch.object(c, 'choose', return_value=self.frame):
+            self.assertEqual(window.ready_default(self.page, self.frame, self.days[0]),
+                             frozenset({('A','B')}))
+        self.assertEqual(self.frame.wait_for_function.call_args.kwargs['timeout'], 8000)
+        self.frame.evaluate_handle.return_value.dispose.assert_called_once()
+        self.result.dispose.assert_called_once()
+
+    def test_replaced_frame_and_reversed_pair_block_selection(self):
+        with patch.object(c, 'choose', side_effect=[self.frame, Mock()]):
+            with self.assertRaisesRegex(ValueError, 'active_frame_changed'):
+                window.ready_default(self.page, self.frame, self.days[0])
+        self.result.json_value.return_value = [['B','A'],['A','B']]
+        with patch.object(c, 'choose', return_value=self.frame):
+            with self.assertRaisesRegex(ValueError, 'overlap'):
+                window.ready_default(self.page, self.frame, self.days[0])
+
+    def test_timeout_shared_by_targets_without_new_retry_or_snapshot(self):
+        from cooper_archive import advance_reason
+        self.frame.wait_for_function.side_effect = TimeoutError
+        self.frame.evaluate.return_value = dict(date=self.days[0], rows=0, range='1–6')
+        log = dict(day=self.days[0])
+        with TemporaryDirectory() as tmp, patch.object(c,'open_table',return_value=self.frame), \
+                patch.object(window,'dates',return_value=self.days), \
+                patch.object(c,'choose',return_value=self.frame), patch.object(c,'capture') as capture:
+            window.collect(self.page,self.days[0],Path(tmp),log,only=set(self.days[1:]))
+            capture.assert_not_called()
+            self.frame.wait_for_function.assert_called_once()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        self.assertEqual(set(log['future']),set(self.days[1:]))
+        for entry in log['future'].values():
+            self.assertEqual(advance_reason(entry),'Capture timed out · initial table')
+            self.assertFalse(retry.timeout(entry['diagnostic']))
+            self.assertEqual(entry['at_failure']['rows'],0)
+
+    def test_targeted_visit_rejects_one_reversed_opening_pair_on_later_date(self):
+        today, first, second = self.days
+        log = dict(day=today)
+        def rows(folder, m, stage, **options):
+            stage('archive_validation', 1)
+            pair = ('X','Y') if m['day']==first else ('B','A')
+            return [dict(teams=[[side, tid, tid] for side, tid in zip(('away','home'), pair)])]
+        with TemporaryDirectory() as tmp, patch.object(c,'open_table',return_value=self.frame), \
+                patch.object(window,'dates',return_value=self.days), \
+                patch.object(c,'choose',return_value=self.frame), patch.object(c,'capture',return_value=1), \
+                patch.object(window,'extract',side_effect=rows):
+            window.collect(self.page,today,Path(tmp),log,only={first,second})
+            self.assertEqual(log['future'][first]['games'],1)
+            self.assertTrue((Path(tmp)/'future'/first/'snapshot.json').exists())
+            self.assertEqual(log['future'][second]['error'],'unchanged_table')
+            self.assertFalse((Path(tmp)/'future'/second/'snapshot.json').exists())
