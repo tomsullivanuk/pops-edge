@@ -339,7 +339,7 @@ def advance_reason(entry):
     stage=entry.get('diagnostic',{}).get('stage')
     if error=='TimeoutError':
         detail={'select_date':'date selection','select_conference':'conference selection',
-                'first_row':'first row','page_range':'page range','next_page':'next page',
+                'initial_table':'initial table','first_row':'first row','page_range':'page range','next_page':'next page',
                 'frame_lookup':'game frame','table_activation':'table activation',
                 'browser_snapshot':'browser snapshot','navigation':'page load',
                 'snapshot_setup':'snapshot setup','date_option':'date menu',

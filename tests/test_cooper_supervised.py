@@ -101,3 +101,24 @@ class SupervisedAdvance(unittest.TestCase):
         folder.mkdir()
         (folder/self.archive.name).write_bytes(self.archive.read_bytes())
         self.assertIn('waiting_for_manifest',scan(folder,self.root/'imports')['issues'])
+
+    def test_later_initial_timeout_keeps_verified_forecast(self):
+        before = self.read()
+        archive = self.archive.read_bytes()
+        original = dict(self.data, available_dates=[self.day], future={self.day:dict(
+            error='TimeoutError', diagnostic=dict(stage='page_range'))},
+            finished='2027-01-01T08:15:00-06:00', started='2027-01-01T08:00:00-06:00')
+        del original['kind'], original['targets']
+        (self.base/'result.json').write_text(json.dumps(original))
+        retry = self.base/'advance1'
+        retry.mkdir()
+        failure = dict(error='TimeoutError', diagnostic=dict(stage='initial_table'))
+        attempt = dict(self.data, retry=1, status='needs_review',
+                       finished='2027-01-01T09:15:00-06:00', future={self.day:failure})
+        del attempt['kind']
+        (retry/'result.json').write_text(json.dumps(attempt))
+        received, games, warning = self.read()
+        self.assertEqual((received, games), before[:2])
+        self.assertEqual(len(games),25)
+        self.assertIn('initial table', warning[0])
+        self.assertEqual(self.archive.read_bytes(), archive)
