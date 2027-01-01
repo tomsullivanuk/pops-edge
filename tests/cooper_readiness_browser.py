@@ -86,3 +86,33 @@ def exercise(page, mode="cold"):
             assert entry['diagnostic']['stage']==expected[mode], entry
             assert 'error' in entry and not list(Path(tmp).rglob('snapshot.json'))
             assert actions==([] if mode in ('never','partial','wrong_date','replace','wrong_frame') else [True])
+
+
+def stale_later_target(page):
+    """Mix one opening matchup into a later target after a clean first target."""
+    today = dt.datetime.now(c.CT).date()
+    initial, first, second = [(today + dt.timedelta(days=i)).isoformat() for i in range(3)]
+    page.set_content('<iframe width="800" height="420"></iframe>')
+    frame = page.frames[1]
+    source = markup(1).replace('2026-12-22', initial)
+    options = ''.join(f'<option value="{d}">{d}</option>' for d in (first, second))
+    source = source.replace('</select>', options + '</select>', 1)
+    frame.set_content('Upcoming games<button aria-pressed="true">Table</button>' + source)
+    frame.evaluate("""pages => {
+        const table = document.querySelector('table');
+        const stale = table.querySelector('tr').cloneNode(true);
+        document.querySelector('select').onchange = () => {
+            table.innerHTML = new DOMParser().parseFromString(pages.shift(), 'text/html')
+                .querySelector('table').innerHTML;
+            if (!pages.length) table.querySelector('tr').replaceWith(stale);
+            document.querySelector('.ct-pager button').disabled = true;
+        };
+    }""", [markup(26), markup(51)])
+    log = dict(day=initial, pages=[])
+    with TemporaryDirectory() as tmp, patch.object(c, 'open_table', return_value=frame):
+        window.collect(page, initial, Path(tmp), log, only={first, second})
+        print('later target', [(d, e.get('games'), e.get('error')) for d,e in log['future'].items()])
+        assert log['future'][first].get('games') == 25
+        assert (Path(tmp)/'future'/first/'snapshot.json').exists()
+        assert log['future'][second].get('error') == 'unchanged_table'
+        assert not (Path(tmp)/'future'/second/'snapshot.json').exists()

@@ -136,6 +136,14 @@ def collect(page,today,folder,log,only=None):
                 c.require(only is None or current is frame, 'active_frame_changed')
                 m['games']=c.capture(page,day,target,m,current,page_signatures)
                 rows=extract(target,m,lambda stage,i:c.mark(m,stage,i),isolate=True)
+                if only is not None:
+                    # The current date can be several transitions away from the
+                    # opening table. Even one reused matchup can be stale.
+                    prior_pairs = {pair for signature, observed in page_signatures.items()
+                                   if observed != day for pair in signature}
+                    c.require(prior_pairs.isdisjoint(
+                        tuple(sorted(t[1] for t in row['teams'])) for row in rows
+                    ), 'unchanged_table')
                 rejected=rejections(rows)
                 c.finish_trace(m,'partial' if rejected else 'verified')
                 c.require(dt.datetime.now(c.CT).date().isoformat()==today,'date_changed')

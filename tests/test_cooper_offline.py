@@ -572,3 +572,20 @@ class AdvanceReadiness(unittest.TestCase):
             self.assertEqual(advance_reason(entry),'Capture timed out · initial table')
             self.assertFalse(retry.timeout(entry['diagnostic']))
             self.assertEqual(entry['at_failure']['rows'],0)
+
+    def test_targeted_visit_rejects_one_reversed_opening_pair_on_later_date(self):
+        today, first, second = self.days
+        log = dict(day=today)
+        def rows(folder, m, stage, **options):
+            stage('archive_validation', 1)
+            pair = ('X','Y') if m['day']==first else ('B','A')
+            return [dict(teams=[[side, tid, tid] for side, tid in zip(('away','home'), pair)])]
+        with TemporaryDirectory() as tmp, patch.object(c,'open_table',return_value=self.frame), \
+                patch.object(window,'dates',return_value=self.days), \
+                patch.object(c,'choose',return_value=self.frame), patch.object(c,'capture',return_value=1), \
+                patch.object(window,'extract',side_effect=rows):
+            window.collect(self.page,today,Path(tmp),log,only={first,second})
+            self.assertEqual(log['future'][first]['games'],1)
+            self.assertTrue((Path(tmp)/'future'/first/'snapshot.json').exists())
+            self.assertEqual(log['future'][second]['error'],'unchanged_table')
+            self.assertFalse((Path(tmp)/'future'/second/'snapshot.json').exists())
