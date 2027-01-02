@@ -143,6 +143,23 @@ class Pilot(TestCase):
         p.tick(self.root, clock, self.visit)
         self.assertEqual(set(p.status(self.root, dt(10,0))['latest']), {'2', '3'})
 
+    def test_early_observer_is_optional_and_closed(self):
+        page = Mock()
+        page.add_init_script.side_effect = RuntimeError('private')
+        self.assertIsNone(p.install_table_observer(page))
+        page.add_init_script.assert_called_once()
+        page.goto.assert_not_called()
+        for bad in (None, 'private', {}, dict(pointerdown=1, pointerup=True, click=False)):
+            frame, button, log = Mock(), Mock(), {}
+            button.get_attribute.return_value = 'false'
+            frame.evaluate_handle.return_value.evaluate.return_value = dict(
+                seen=dict(pointerdown=True, pointerup=True, click=True), early=bad)
+            p.capture.activate_table(frame, button, log, early_key='private')
+            button.click.assert_called_once_with()
+            self.assertTrue(log['activation']['events']['click'])
+            self.assertNotIn('early_events', log['activation'])
+            self.assertNotIn('private', json.dumps(log))
+
     def test_failed_opening_records_safe_stage_without_retry(self):
         frame = Mock()
         frame.evaluate.return_value = dict(table=False, capsules=True, rows=0, range='1–6',

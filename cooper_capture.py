@@ -152,7 +152,7 @@ def table_sample(frame):
     return None
 
 
-def activate_table(frame, button, log):
+def activate_table(frame, button, log, *, early_key=None):
     clicked = button.get_attribute('aria-pressed') != 'true'
     if log is None:
         if clicked:
@@ -163,7 +163,7 @@ def activate_table(frame, button, log):
     try:
         if clicked:
             try:
-                probe = frame.evaluate_handle("""() => {
+                probe = frame.evaluate_handle("""key => {
                     const controller = new AbortController();
                     const seen = {pointerdown:false, pointerup:false, click:false};
                     for (const name of Object.keys(seen))
@@ -172,8 +172,24 @@ def activate_table(frame, button, log):
                                 el.matches?.('button') && el.textContent.trim() === 'Table'))
                                 seen[name] = true;
                         }, {capture:true, passive:true, signal:controller.signal});
-                    return () => { controller.abort(); return seen; };
-                }""")
+                    let finish;
+                    try {
+                        if (key) finish = window[key]?.();
+                    } catch {}
+                    return () => {
+                        controller.abort();
+                        let early = null;
+                        try {
+                            const sample = finish?.();
+                            if (sample) {
+                                const {pointerdown, pointerup, click} = sample;
+                                if ([pointerdown, pointerup, click].every(v => typeof v === 'boolean'))
+                                    early = {pointerdown, pointerup, click};
+                            }
+                        } catch {}
+                        return {seen, early};
+                    };
+                }""", early_key)
             except Exception:
                 pass
             button.click()
@@ -181,9 +197,12 @@ def activate_table(frame, button, log):
     finally:
         if probe is not None:
             try:
-                events = probe.evaluate('finish => finish()')
-                trace['events'] = {k: events[k] for k in ('pointerdown','pointerup','click')
-                                   if type(events[k]) is bool}
+                result = probe.evaluate('finish => finish()')
+                keys = ('pointerdown', 'pointerup', 'click')
+                for field, name in (('seen', 'events'), ('early', 'early_events')):
+                    events = result.get(field)
+                    if type(events) is dict and all(type(events.get(k)) is bool for k in keys):
+                        trace[name] = {k: events[k] for k in keys}
             except Exception:
                 pass
             finally:
@@ -194,7 +213,7 @@ def activate_table(frame, button, log):
         trace['after'] = table_sample(frame)
 
 
-def open_table(page,log=None):
+def open_table(page,log=None,*,early_key=None):
     mark(log,'frame_lookup')
     deadline=time.monotonic()+65
     page.wait_for_timeout(4000)
@@ -210,7 +229,7 @@ def open_table(page,log=None):
         page.wait_for_timeout(500)
     mark(log,'table_activation')
     button=frame.get_by_role("button",name="Table",exact=True)
-    activate_table(frame, button, log)
+    activate_table(frame, button, log, early_key=early_key)
     return frame
 
 # Keep the probe in the original document. A Frame can survive navigation,
