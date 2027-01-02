@@ -198,6 +198,8 @@ def commit(directory, day, started, log, data, frozen, clock):
 def observe(directory, slot, frozen, root, clock, visit):
     directory.mkdir(mode=0o700)
     sync(directory.parent)
+    log = {}
+    committing = False
     try:
         at = clock()
         require(slot <= at < slot + timedelta(minutes=1), 'missed')
@@ -211,9 +213,19 @@ def observe(directory, slot, frozen, root, clock, visit):
         append(directory / 'intent.json', dict(started=started.isoformat(), scan=data[0].name))
         log = dict(day=day, started=started.isoformat(), pages=[], authority='diagnostic only')
         visit(directory, log)
+        committing = True
         commit(directory, day, started, log, data, frozen, clock)
     except Exception as error:
-        append(directory / 'failure.json', dict(at=clock().isoformat(), reason=type(error).__name__))
+        failure = dict(at=clock().isoformat(), reason=type(error).__name__)
+        if committing:
+            failure.update(stage='commit', page=0, saved=len(log['pages']))
+        elif log.get('diagnostic'):
+            d = log['diagnostic']
+            failure.update(stage=d['stage'], page=d['page'], saved=len(log['pages']))
+            for key in ('activation', 'table_at_failure', 'target_closed', 'crashed'):
+                if key in log:
+                    failure[key] = log[key]
+        append(directory / 'failure.json', failure)
         raise
 
 
@@ -242,9 +254,15 @@ def visit_today(directory, log):
             page.set_default_timeout(15000)
             require(enabled(directory.parents[2]), 'disabled')
             require(datetime.now(UTC) - instant(log['started']) < timedelta(minutes=1), 'late')
+            capture.mark(log, 'navigation', 0)
+            page.on('crash', lambda *_: log.update(crashed=True))
             page.goto(capture.URL, wait_until='domcontentloaded', timeout=60000)
             require(page.url.split('?')[0].rstrip('/') == capture.URL, 'unexpected_redirect')
             collect_today(page, directory, log)
+        except Exception:
+            if log.get('diagnostic'):
+                log['target_closed'] = page.is_closed()
+            raise
         finally:
             context.close()
 
@@ -252,8 +270,13 @@ def visit_today(directory, log):
 def collect_today(page, directory, log):
     from cooper_window import ready_default
     frame = capture.open_table(page, log)
-    ready_default(page, frame, log['day'])
-    log['games'] = capture.capture(page, log['day'], directory, log, frame)
+    capture.mark(log, 'initial_table', 0)
+    try:
+        ready_default(page, frame, log['day'])
+        log['games'] = capture.capture(page, log['day'], directory, log, frame)
+    except Exception:
+        log['table_at_failure'] = capture.table_sample(frame)
+        raise
 
 
 def tick(root, clock, visit):

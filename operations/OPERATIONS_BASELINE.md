@@ -164,3 +164,23 @@ one requested future date. Publish the verified directory as a unit.
 The reader applies the usual archive, chronology, conflict and matchup
 checks. Preserve scheduled results, failed receipts and retry limits.
 This path does not authorize a capture or a retrospective repair.
+
+## COOPER passive diagnostics
+
+During the existing Table activation, record whether a click was requested,
+whether the call returned, and which trusted Table events the in-frame
+observer saw. A sample after activation and another on failure report
+Table and Capsules pressed states, table row count, date, range, document
+visibility and focus. A missing sample means unknown. The failure sample
+uses the visible candidate at inspection time. It does not prove document
+continuity. Next transitions distinguish any observed pointer events from
+those matching the button. A prior event listener can hide events even when
+the browser delivered them. Zero observed clicks never authorize replay.
+
+The prospective worker records the failed stage and saved page count when
+known, with bounded control observations if available. A closed page does
+not establish what closed it. No free-form page content, error text,
+browser traces or URLs are needed. These fields confer no admission or
+retry authority. Preserve the existing budgets, date checks, page validation,
+ownership and publication rules. Qualify the separate daily host adapter
+and prospective worker before any activation.
