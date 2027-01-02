@@ -19,3 +19,19 @@ Use only a unique active two-sided home YES quote in that same completed scan, r
 Use the pinned deployment's Python with `-B -E -s cooper_pregame.py status` for the separate JSON report or append a completed YYYY-MM-DD date. Inspect the plan, attempts, missing and failed slots, per-event history in the sealed directories and latest selections. Counts for observations, changed, unchanged, first, probability_changed and paired are event-visits. events_refreshed, events_changed and latest_paired count distinct events. Check the agent's exit status for owner contention or a missing plan. Observed changes do not establish the publisher's release time. Review actual yield after two weeks. Simulation percentages are not empirical update rates.
 
 The separate agent invokes only `scheduled`. Set the pilot control to the single byte 1 only after release authorization and qualification. Disable that control and unload only the idle pilot agent for rollback. Retain all evidence. Never overwrite or replay morning observations. No run-on-load, manual trigger, provider test, credential change or legacy job edit.
+
+## Early Table event evidence
+
+Only the pregame browser installs the optional page-local observer before
+its existing navigation. It ignores top-level documents and frames outside
+HTTPS substackcode.com subdomains. Listeners stay passive and dormant
+until the selected games frame arms them around the single Table click.
+The window expires after 15 seconds, at most once per document.
+
+Compare activation.early_events with activation.events for trusted Table
+pointerdown, pointerup and click flags. Early-only evidence means the event
+was seen before the later observer. Interception is one explanation. Both
+false means neither observed a matching event. Missing means unknown.
+Neither case proves the cause or permits another action. No URL, event
+payload, text, key, coordinate or identity is saved by this observer.
+The daily adapter, Next recovery and admission rules are unchanged.

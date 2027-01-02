@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 
 import cooper_capture as capture
 from cooper_archive import extract, require
@@ -240,6 +241,50 @@ def enabled(root):
         return False
 
 
+# Pilot only. Install before document scripts. The listener ignores all events
+# until the selected game frame arms it around the existing Table click.
+_EARLY_TABLE = """(() => {
+    if (window === window.top || location.protocol !== 'https:' ||
+        !location.hostname.endsWith('.substackcode.com')) return;
+    const controller = new AbortController();
+    const now = performance.now.bind(performance);
+    const seen = {pointerdown: false, pointerup: false, click: false};
+    let until = 0;
+    for (const name of Object.keys(seen)) {
+        window.addEventListener(name, e => {
+            if (!until || now() >= until || !e.isTrusted) return;
+            try {
+                if (e.composedPath().some(el =>
+                        el.matches?.('button') && el.textContent.trim() === 'Table'))
+                    seen[name] = true;
+            } catch {}
+        }, {capture: true, passive: true, signal: controller.signal});
+    }
+    // Non-enumerable, non-replaceable and one-shot within this document.
+    let spent = false;
+    Object.defineProperty(window, '__PROBE_KEY__', {value: () => {
+        if (spent) return null;
+        spent = true;
+        until = now() + 15000;
+        return () => {
+            const complete = now() < until;
+            until = 0;
+            controller.abort();
+            return complete ? seen : null;
+        };
+    }});
+})()"""
+
+
+def install_table_observer(page):
+    try:
+        key = '_cooper_' + uuid.uuid4().hex
+        page.add_init_script(script=_EARLY_TABLE.replace('__PROBE_KEY__', key))
+        return key
+    except Exception:
+        return None
+
+
 def visit_today(directory, log):
     """One authorized Chrome navigation under the existing owner lock."""
     from playwright.sync_api import sync_playwright
@@ -252,13 +297,14 @@ def visit_today(directory, log):
         try:
             page = context.pages[0] if context.pages else context.new_page()
             page.set_default_timeout(15000)
+            early_key = install_table_observer(page)
             require(enabled(directory.parents[2]), 'disabled')
             require(datetime.now(UTC) - instant(log['started']) < timedelta(minutes=1), 'late')
             capture.mark(log, 'navigation', 0)
             page.on('crash', lambda *_: log.update(crashed=True))
             page.goto(capture.URL, wait_until='domcontentloaded', timeout=60000)
             require(page.url.split('?')[0].rstrip('/') == capture.URL, 'unexpected_redirect')
-            collect_today(page, directory, log)
+            collect_today(page, directory, log, early_key=early_key)
         except Exception:
             if log.get('diagnostic'):
                 log['target_closed'] = page.is_closed()
@@ -267,9 +313,9 @@ def visit_today(directory, log):
             context.close()
 
 
-def collect_today(page, directory, log):
+def collect_today(page, directory, log, *, early_key=None):
     from cooper_window import ready_default
-    frame = capture.open_table(page, log)
+    frame = capture.open_table(page, log, early_key=early_key)
     capture.mark(log, 'initial_table', 0)
     try:
         ready_default(page, frame, log['day'])
