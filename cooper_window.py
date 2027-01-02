@@ -17,9 +17,10 @@ def failure_state(page,m):
     try:
         frame=c.choose(page)
         if frame is None:return
-        m['at_failure']=c.filter_diagnostic(frame.evaluate('''()=>({date:document.querySelector('select[aria-label="Date"]')?.value,
-              rows:document.querySelectorAll('table.ct-t tbody tr').length,
-              range:document.querySelector('.ct-page-range')?.innerText?.slice(0,24)})'''))
+        sample = c.table_sample(frame)
+        if sample:
+            m['at_failure'] = {k: sample.pop(k) for k in ('date', 'rows', 'range')}
+            m['table_at_failure'] = sample
     except Exception:pass
 
 def ready_default(page, frame, today):
@@ -108,7 +109,7 @@ def collect(page,today,folder,log,only=None):
                     failure_state(page, trace)
                     d = trace['diagnostic']
                     initial_failure = dict(error=reason(exc), started=d['entered'], finished=d['ended'],
-                                           diagnostic=d, at_failure=trace.get('at_failure'))
+                                           diagnostic=d, table_at_failure=trace.get('table_at_failure'), at_failure=trace.get('at_failure'))
                 log['initial_table'] = trace['diagnostic']
             return 0
         count=c.capture(page,today,folder,log,frame,page_signatures)
@@ -165,7 +166,8 @@ def collect(page,today,folder,log,only=None):
                     c.mark(m,'snapshot_write',len(m['pages']))
                 c.finish_trace(m,'failed',reason(exc))
                 log['future'][day]=dict(error=reason(exc),started=m['started'],
-                                        finished=c.now(),diagnostic=m['diagnostic'],at_failure=m.get('at_failure'))
+                                        finished=c.now(),diagnostic=m['diagnostic'],
+                                        table_at_failure=m.get('table_at_failure'),at_failure=m.get('at_failure'))
         try:
             if 'window_error' not in log:
                 menu_trace=dict(day=today)

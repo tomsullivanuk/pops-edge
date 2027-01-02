@@ -143,6 +143,23 @@ class Pilot(TestCase):
         p.tick(self.root, clock, self.visit)
         self.assertEqual(set(p.status(self.root, dt(10,0))['latest']), {'2', '3'})
 
+    def test_failed_opening_records_safe_stage_without_retry(self):
+        frame = Mock()
+        frame.evaluate.return_value = dict(table=False, capsules=True, rows=0, range='1–6',
+                                           hidden=False, focused=True, extra='private')
+        self.visit = Mock(side_effect=lambda d, log: p.collect_today(Mock(), d, log))
+        with patch.object(p.capture, 'open_table', return_value=frame), patch(
+                'cooper_window.ready_default', side_effect=TimeoutError('private')):
+            with self.assertRaises(TimeoutError):
+                self.tick()
+        failure, = self.store.rglob('failure.json')
+        self.assertNotIn('private', failure.read_text())
+        record = json.loads(failure.read_text())
+        self.assertEqual((record['stage'],record['saved']), ('initial_table',0))
+        self.assertTrue(record['table_at_failure']['capsules'])
+        self.assertFalse(self.tick()['latest'])
+        self.visit.assert_called_once()
+
     def test_failure_preserves(self):
         initial = self.tick()['latest']
         self.now = dt(10)

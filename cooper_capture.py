@@ -124,6 +124,76 @@ def finish_trace(log,action,reason=None):
     else:
         d['last_ok']=d['stage']
 
+# Never use these samples for admission or to decide whether to click again.
+_TABLE_SAMPLE = r"""() => {
+    const pressed = label => {
+        const buttons = [...document.querySelectorAll('button')]
+            .filter(b => b.textContent.trim() === label);
+        const value = buttons.length === 1 && buttons[0].getAttribute('aria-pressed');
+        return value === 'true' ? true : value === 'false' ? false : null;
+    };
+    return {date: document.querySelector('select[aria-label="Date"]')?.value,
+            range: document.querySelector('.ct-page-range')?.innerText?.slice(0,24),
+            table: pressed('Table'), capsules: pressed('Capsules'),
+            rows: document.querySelectorAll('table.ct-t tbody tr').length,
+            hidden: document.hidden, focused: document.hasFocus()};
+}"""
+
+
+def table_sample(frame):
+    try:
+        view = frame.evaluate(_TABLE_SAMPLE)
+        if type(view) is dict and type(view.get('rows')) is int and 0 <= view['rows'] <= 10000:
+            return filter_diagnostic(dict(rows=view['rows'], date=view.get('date'), range=view.get('range'),
+                        **{k: view.get(k) if type(view.get(k)) is bool else None
+                        for k in ('table', 'capsules', 'hidden', 'focused')}))
+    except Exception:
+        pass
+    return None
+
+
+def activate_table(frame, button, log):
+    clicked = button.get_attribute('aria-pressed') != 'true'
+    if log is None:
+        if clicked:
+            button.click()
+        return
+    trace = log['activation'] = dict(requested=clicked)
+    probe = None
+    try:
+        if clicked:
+            try:
+                probe = frame.evaluate_handle("""() => {
+                    const controller = new AbortController();
+                    const seen = {pointerdown:false, pointerup:false, click:false};
+                    for (const name of Object.keys(seen))
+                        window.addEventListener(name, e => {
+                            if (e.isTrusted && e.composedPath().some(el =>
+                                el.matches?.('button') && el.textContent.trim() === 'Table'))
+                                seen[name] = true;
+                        }, {capture:true, passive:true, signal:controller.signal});
+                    return () => { controller.abort(); return seen; };
+                }""")
+            except Exception:
+                pass
+            button.click()
+            trace['returned'] = True
+    finally:
+        if probe is not None:
+            try:
+                events = probe.evaluate('finish => finish()')
+                trace['events'] = {k: events[k] for k in ('pointerdown','pointerup','click')
+                                   if type(events[k]) is bool}
+            except Exception:
+                pass
+            finally:
+                try:
+                    probe.dispose()
+                except Exception:
+                    pass
+        trace['after'] = table_sample(frame)
+
+
 def open_table(page,log=None):
     mark(log,'frame_lookup')
     deadline=time.monotonic()+65
@@ -140,7 +210,7 @@ def open_table(page,log=None):
         page.wait_for_timeout(500)
     mark(log,'table_activation')
     button=frame.get_by_role("button",name="Table",exact=True)
-    if button.get_attribute('aria-pressed')!='true':button.click()
+    activate_table(frame, button, log)
     return frame
 
 # Keep the probe in the original document. A Frame can survive navigation,
@@ -161,6 +231,7 @@ _NEXT_PROBE = r"""({day, span, ids}) => {
             date: one('select[aria-label="Date"]')?.value ?? null,
             conference_clear: one('select[aria-label="Conference"]')?.value === '',
             range: one('.ct-pager .ct-page-range')?.textContent.trim() ?? null,
+            hidden: document.hidden, focused: document.hasFocus(),
             enabled: b ? !b.matches(':disabled,[aria-disabled="true"]') : null,
             ids: [...document.querySelectorAll('table.ct-t tbody tr')].map(r =>
                 [...r.querySelectorAll('[data-tid]')].map(e => e.dataset.tid))
@@ -172,15 +243,17 @@ _NEXT_PROBE = r"""({day, span, ids}) => {
         view.range === span && JSON.stringify(view.ids) === JSON.stringify(ids);
     const controller = new AbortController();
     let down = false, up = false, clicks = 0, other = 0, recovered = false;
-    let pointer, released;
+    let pointer, released, anyDown = false, anyUp = false;
     const listen = (name, fn) => window.addEventListener(name, fn,
         {capture: true, passive: true, signal: controller.signal});
     listen('pointerdown', e => {
+        anyDown = true;
         down = e.isTrusted && e.composedPath().includes(original);
         pointer = e.pointerId;
         up = false;
     });
     listen('pointerup', e => {
+        anyUp = true;
         released = next();
         up = e.isTrusted && pointer === e.pointerId && e.composedPath().includes(released);
     });
@@ -193,7 +266,7 @@ _NEXT_PROBE = r"""({day, span, ids}) => {
     const missed = () => down && up && !clicks && !other && original !== null &&
         !original.isConnected && released !== original && released === next();
     return {
-        sample: () => ({...read(), down, up, clicks, other, recovered, missed: missed()}),
+        sample: () => ({...read(), anyDown, anyUp, down, up, clicks, other, recovered, missed: missed()}),
         recover: () => {
             const b = next();
             // Check and activate in ONE browser task. A delayed update, a

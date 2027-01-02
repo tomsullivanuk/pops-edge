@@ -42,6 +42,27 @@ def parse(b):
     return inbox.read_page(plistlib.dumps(dict(WebMainResource=dict(WebResourceData=b))),'.webarchive')[0]
 
 class Offline(unittest.TestCase):
+    def test_activation_observation_never_reclicks_or_changes_errors(self):
+        for pressed in ('true', 'false'):
+            button, frame, log = Mock(), Mock(), {}
+            button.get_attribute.return_value = pressed
+            frame.evaluate_handle.side_effect = RuntimeError('lost probe')
+            frame.evaluate.side_effect = RuntimeError('lost sample')
+            c.activate_table(frame, button, log)
+            self.assertEqual(button.click.call_count, int(pressed == 'false'))
+            self.assertIsNone(log['activation']['after'])
+        button.click.side_effect = TimeoutError('original')
+        with self.assertRaisesRegex(TimeoutError, 'original'):
+            c.activate_table(frame, button, log)
+        self.assertEqual(button.click.call_count, 2)
+
+    def test_table_sample_has_closed_fields(self):
+        frame = Mock()
+        frame.evaluate.return_value = dict(table='private', capsules=True, rows=0,
+                                            date='private', range='private', text='private')
+        self.assertEqual(c.table_sample(frame), dict(table=None, capsules=True, rows=0,
+                         hidden=None, focused=None, date=None, range=None))
+
     def test_frames_and_imports(self):
         a,b=Frame(False),Frame(True)
         page=SimpleNamespace(frames=[a,b])
