@@ -42,6 +42,26 @@ def exercise(page):
             else:
                 raise AssertionError('admitted empty table')
 
+        # Diagnostics cannot block either normal delivery or the existing
+        # single guarded replacement-button activation.
+        for mode in ('normal', 'replace'):
+            frame = fixture(page, mode)
+            frame.evaluate("""mode => {
+                document.hasFocus = () => {
+                    if (mode === 'replace') throw new Error('private');
+                    return 'private';
+                };
+                Object.defineProperty(document, 'hidden', {get: () => 'private'});
+            }""", mode)
+            log = dict(day=day, pages=[])
+            with TemporaryDirectory() as run:
+                assert capture.capture(page, day, Path(run), log, frame) == 144
+            assert frame.evaluate('clicks') == [mode != 'replace', True, True, True, True]
+            traces = log['diagnostic']['transitions']
+            assert 'private' not in str(traces)
+            assert all(t['settled']['focused'] is None and t['settled']['hidden'] is None
+                       for t in traces)
+
         # Earlier listeners can hide events from a later passive probe.
         # A zero count alone cannot authorize another click.
         frame = fixture(page, 'normal')

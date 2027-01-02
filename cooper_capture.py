@@ -231,7 +231,6 @@ _NEXT_PROBE = r"""({day, span, ids}) => {
             date: one('select[aria-label="Date"]')?.value ?? null,
             conference_clear: one('select[aria-label="Conference"]')?.value === '',
             range: one('.ct-pager .ct-page-range')?.textContent.trim() ?? null,
-            hidden: document.hidden, focused: document.hasFocus(),
             enabled: b ? !b.matches(':disabled,[aria-disabled="true"]') : null,
             ids: [...document.querySelectorAll('table.ct-t tbody tr')].map(r =>
                 [...r.querySelectorAll('[data-tid]')].map(e => e.dataset.tid))
@@ -263,10 +262,18 @@ _NEXT_PROBE = r"""({day, span, ids}) => {
             clicks++;
         else other++;
     });
+    // Optional observations must never participate in the guarded action.
+    const flag = get => {
+        try {
+            const value = get();
+            return typeof value === 'boolean' ? value : null;
+        } catch { return null; }
+    };
     const missed = () => down && up && !clicks && !other && original !== null &&
         !original.isConnected && released !== original && released === next();
     return {
-        sample: () => ({...read(), anyDown, anyUp, down, up, clicks, other, recovered, missed: missed()}),
+        sample: () => ({...read(), anyDown, anyUp, down, up, clicks, other, recovered, missed: missed(),
+                        hidden: flag(() => document.hidden), focused: flag(() => document.hasFocus())}),
         recover: () => {
             const b = next();
             // Check and activate in ONE browser task. A delayed update, a
@@ -337,6 +344,9 @@ def _advance(page, frame, log, i, expect, before):
         point.update(document='same', ms=round((time.monotonic() - start) * 1000))
         ids = view.pop('ids')
         point.update(rows=len(ids), ids_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest())
+        for key in ('hidden', 'focused', 'anyDown', 'anyUp'):
+            if type(view.get(key)) is not bool:
+                view[key] = None
         point.update(filter_diagnostic(view))
         require(view['date'] == log['day'] and view['conference_clear'], 'wrong_date_filter_or_pager')
         return ids

@@ -373,6 +373,16 @@ class Transitions(unittest.TestCase):
         self.other.get_by_role.return_value.click.assert_called_once()
         self.assertEqual(len(self.log['pages']),1)
 
+    def test_optional_transition_fields_only_accept_booleans(self):
+        self.returned.update(hidden='private', focused=1, anyDown=['private'], anyUp=False)
+        self.assertEqual(self.run_capture(), 26)
+        trace, = self.log['diagnostic']['transitions']
+        self.assertNotIn('private', json.dumps(trace))
+        for key in ('hidden', 'focused', 'anyDown'):
+            self.assertIsNone(trace['returned'][key])
+        self.assertIs(trace['returned']['anyUp'], False)
+        self.other.get_by_role.return_value.click.assert_called_once()
+
     def test_missed_click_one_recovery(self):
         self.returned=dict(clicks=0,missed=True)
         self.assertEqual(self.run_capture(),26)
